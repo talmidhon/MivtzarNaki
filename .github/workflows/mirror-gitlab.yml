@@ -1,0 +1,44 @@
+name: Mirror to GitLab
+# Keeps the backup source in step with what version.json offers right now.
+on:
+  push:
+    branches: [main]
+  workflow_run:
+    workflows: ['Update version.json on Stable Release Publish']
+    types: [completed]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: gitlab-mirror
+  cancel-in-progress: false
+jobs:
+  mirror:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Copy the offered release to GitLab
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITLAB_SSH_KEY: ${{ secrets.GITLAB_SSH_KEY }}
+        run: |
+          if (-not $env:GITLAB_SSH_KEY) { Write-Output '::warning::GITLAB_SSH_KEY is not set; nothing was mirrored'; exit 0 }
+          $key = Join-Path $env:RUNNER_TEMP 'gitlab_key'
+          [IO.File]::WriteAllText($key, $env:GITLAB_SSH_KEY.Replace("`r", '').TrimEnd() + "`n")
+          icacls $key /inheritance:r /grant:r "$($env:USERNAME):F" | Out-Null
+          # GitLab.com's published host key; a different one stops the job.
+          $hosts = Join-Path $env:RUNNER_TEMP 'gitlab_hosts'
+          [IO.File]::WriteAllText($hosts, "gitlab.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAfuCHKVTjquxvt6CM6tdG4SLp1Btn/nOeHHE5UOzRdf`n")
+          $env:GIT_SSH_COMMAND = "ssh -i '$($key -replace '\\','/')' -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$($hosts -replace '\\','/')'"
+          git config user.name 'github-actions[bot]'
+          git config user.email 'github-actions[bot]@users.noreply.github.com'
+          try {
+            $version = (Get-Content version.json -Raw -Encoding utf8 | ConvertFrom-Json).latest_version
+            gh release view "v$version" --json isDraft --jq .isDraft 2>$null | Tee-Object -Variable draft | Out-Null
+            if ($LASTEXITCODE -ne 0 -or $draft -ne 'false') { Write-Output "::warning::v$version is not published yet; nothing was mirrored"; $global:LASTEXITCODE = 0 }
+            else { ./tools/PublishBackup.ps1 -Tag "v$version" }
+          } finally { Remove-Item $key -Force }

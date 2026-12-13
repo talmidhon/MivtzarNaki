@@ -1,0 +1,14 @@
+# The mirror from GitHub pushes the bin-X.Y.Z branch and then the tag; this turns the tag into a Releases entry.
+release:
+  image:
+    name: curlimages/curl:latest
+    entrypoint: [""]
+  rules:
+    - if: $CI_COMMIT_TAG =~ /^v\d+\.\d+\.\d+$/
+  script:
+    - URL="$CI_PROJECT_URL/-/raw/bin-${CI_COMMIT_TAG#v}/MivtzarNaki.exe"
+    - |
+      curl --fail-with-body --silent --show-error --request POST \
+        --header "JOB-TOKEN: $CI_JOB_TOKEN" --header "Content-Type: application/json" \
+        --data "{\"tag_name\":\"$CI_COMMIT_TAG\",\"name\":\"מבצר נקי $CI_COMMIT_TAG בטא\",\"description\":\"הורד את MivtzarNaki.exe והפעל. התוכנה נפתחת בתיקייה בשם מבצר נקי, בלי התקנה.\",\"assets\":{\"links\":[{\"name\":\"MivtzarNaki.exe\",\"url\":\"$URL\",\"link_type\":\"package\"}]}}" \
+        "$CI_API_V4_URL/projects/$CI_PROJECT_ID/releases"

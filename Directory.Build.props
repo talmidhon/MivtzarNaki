@@ -1,0 +1,12 @@
+<Project>
+  <PropertyGroup>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <LangVersion>latest</LangVersion>
+    <Deterministic>true</Deterministic>
+    <Version>0.9.0</Version>
+    <Company>talmidhon</Company>
+    <Product>מבצר נקי</Product>
+    <Copyright>talmidhon</Copyright>
+  </PropertyGroup>
+</Project>
