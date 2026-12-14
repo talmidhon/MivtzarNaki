@@ -257,10 +257,10 @@ public sealed partial class MainWindow : Window
         ApplyRows(view);
         // Without a package on the USB there is nothing to do or know about this computer.
         ComputerCard.Visibility = RowSeparator.Visibility = _session.Local is null ? Visibility.Collapsed : Visibility.Visible;
-        ComputerVersion.Text = _session.Computer.Version?.ToString() ?? "בטעינה...";
+        ComputerVersion.Text = _session.Computer.Version is { Major: 0 } ? "אין הגדרות" : _session.Computer.Version?.ToString() ?? "בטעינה...";
         UsbVersion.Text = _session.Local?.Version.ToString() ?? (_localLoading ? "בטעינה..." : "אין עדכון");
         ServerVersion.Text = (_session.Remote ?? _session.LastRemote)?.Version?.ToString() ?? "בטעינה...";
-        ShowDownloadSize(_session.Remote?.Size, view.Usb.Action);
+        ShowDownloadSize(_session.Remote is null ? null : _session.DownloadSize, view.Usb.Action);
         ShowFooterVersions(offline);
         if (offline) ShowOffline();
         NetworkDetail.Text = _session.NetworkMessage + (_session.Remote is null && _session.LastCheck is { } last ? $"\nמידע מהבדיקה האחרונה בלבד: {last:g}" : "");

@@ -12,7 +12,7 @@ public interface IDefenderOperations
 {
     DefenderStatus ReadStatus();
     Task InstallAsync(Payload payload, CancellationToken token);
-    Task InstallElevatedAsync(Payload payload);
+    Task InstallElevatedAsync(IReadOnlyList<Payload> payloads);
     Task StartServiceAsync();
 }
 
@@ -27,7 +27,10 @@ public sealed class DefenderSystem(MicrosoftSignatureVerifier verifier) : IDefen
             using var signatures = machine.OpenSubKey(@"SOFTWARE\Microsoft\Windows Defender\Signature Updates");
             var raw = signatures?.GetValue("AVSignatureVersion")?.ToString() ?? signatures?.GetValue("ASSignatureVersion")?.ToString();
             Version.TryParse(raw, out var version);
-            DateTime? updated = signatures?.GetValue("AVSignatureApplied") is byte[] { Length: 8 } time ? DateTime.FromFileTime(BitConverter.ToInt64(time)) : null;
+            // Removed definitions leave the key without a version: that computer needs the update most.
+            var empty = signatures is not null && string.IsNullOrWhiteSpace(raw);
+            if (empty) version = new Version(0, 0, 0, 0);
+            DateTime? updated = !empty && signatures?.GetValue("AVSignatureApplied") is byte[] { Length: 8 } time ? DateTime.FromFileTime(BitConverter.ToInt64(time)) : null;
             bool? running = null;
             try { using var service = new System.ServiceProcess.ServiceController("WinDefend"); running = service.Status == System.ServiceProcess.ServiceControllerStatus.Running; }
             catch (InvalidOperationException) { }
@@ -41,10 +44,11 @@ public sealed class DefenderSystem(MicrosoftSignatureVerifier verifier) : IDefen
     {
         var status = ReadStatus();
         if (status.Version is null) throw new InvalidOperationException("לא זוהתה גרסת Defender. יש לפתור את בעיית הזיהוי לפני התקנה.");
-        if (status.Version >= payload.Version) throw new InvalidOperationException("גרסת המחשב כבר שווה לגרסת הקובץ או חדשה ממנה.");
+        // Never older over newer. Another update may have got there first, also between two packages.
+        if (status.Version >= payload.Version) return;
         var work = Path.Combine(Path.GetTempPath(), "MivtzarNaki", Guid.NewGuid().ToString("N"));
         Directory.CreateDirectory(work);
-        var staged = Path.Combine(work, "mpam-fe-x64.exe");
+        var staged = Path.Combine(work, Path.GetFileName(payload.Path));
         try
         {
             await using (var input = File.OpenRead(payload.Path))
@@ -62,7 +66,8 @@ public sealed class DefenderSystem(MicrosoftSignatureVerifier verifier) : IDefen
             using (process)
             {
                 await process.WaitForExitAsync();
-                if (process.ExitCode != 0)
+                // Another update may run at the same moment and finish the job; the version decides.
+                if (process.ExitCode != 0 && !UpdatePolicy.ReachedTarget(ReadStatus().Version, payload.Version))
                 {
                     if (!IsAdministrator() && process.ExitCode is 5 or 740) throw new ElevationNeededException();
                     throw new InvalidOperationException($"התקנת Defender נכשלה (קוד {process.ExitCode}).");
@@ -87,11 +92,12 @@ public sealed class DefenderSystem(MicrosoftSignatureVerifier verifier) : IDefen
         throw new InvalidOperationException("Defender לא התעדכן.");
     }
 
-    public async Task InstallElevatedAsync(Payload payload)
+    // One administrator prompt for all the packages.
+    public async Task InstallElevatedAsync(IReadOnlyList<Payload> payloads)
     {
-        var code = await RunElevatedAsync("--install-local", payload.Path, payload.Sha256);
+        var code = await RunElevatedAsync(["--install-local", .. payloads.SelectMany(p => new[] { p.Path, p.Sha256 })]);
         if (code != 0) throw new InvalidOperationException($"ההתקנה בהרשאות מנהל לא הושלמה (קוד {code}).");
-        await VerifyTargetAsync(payload.Version);
+        await VerifyTargetAsync(payloads[^1].Version);
     }
 
     public static async Task StartServiceWithConsentAsync()
@@ -114,12 +120,15 @@ public sealed class DefenderSystem(MicrosoftSignatureVerifier verifier) : IDefen
                 }
                 return 0;
             }
-            if (args is ["--install-local", var path, var hash] && PayloadStore.IsHash(hash))
+            if (args is ["--install-local", .. var files] && files.Length is 2 or 4 && PayloadStore.IsHash(files[1]) && PayloadStore.IsHash(files[^1]))
             {
                 var verifier = new MicrosoftSignatureVerifier();
-                var payload = await verifier.VerifyAsync(path, CancellationToken.None);
-                if (!payload.Sha256.Equals(hash, StringComparison.OrdinalIgnoreCase)) return 3;
-                await new DefenderSystem(verifier).InstallAsync(payload, CancellationToken.None);
+                for (var i = 0; i < files.Length; i += 2)
+                {
+                    var payload = await verifier.VerifyAsync(files[i], CancellationToken.None);
+                    if (!payload.Sha256.Equals(files[i + 1], StringComparison.OrdinalIgnoreCase)) return 3;
+                    await new DefenderSystem(verifier).InstallAsync(payload, CancellationToken.None);
+                }
                 return 0;
             }
             return 2;

@@ -9,6 +9,9 @@ public sealed class UpdateSession : IDisposable
     private readonly MicrosoftCatalog _catalog;
     private readonly ResumableDownloader _downloader;
     private readonly PayloadStore _store;
+    private readonly PayloadStore _deltaStore;
+    private Payload? _full, _delta;
+    private RemotePayload? _remoteDelta;
     private readonly IDefenderOperations _defender;
     private readonly SemaphoreSlim _networkGate = new(1, 1);
     public string? LocalError { get; private set; }
@@ -28,6 +31,8 @@ public sealed class UpdateSession : IDisposable
     public string EffectiveUpdateFeed => string.IsNullOrWhiteSpace(Settings.UpdateFeed) ? Distribution.UpdateFeed : Settings.UpdateFeed;
     public bool CanDownload => Remote is not null && UpdatePolicy.NeedsDownload(Local, Remote);
     public bool CanInstall => UpdatePolicy.CanInstall(Local, Computer);
+    /// <summary>What pressing download will cost; once up to date, what is saved.</summary>
+    public long? DownloadSize => CanDownload ? _remoteDelta?.Size ?? Remote!.Size : _full is null ? Remote?.Size : _full.Size + (_delta?.Size ?? 0);
 
     public UpdateSession(HttpClient? http = null, string? root = null, IPayloadVerifier? verifier = null, IDefenderOperations? defender = null)
     {
@@ -40,6 +45,7 @@ public sealed class UpdateSession : IDisposable
         _catalog = new(_http);
         _downloader = new(_http);
         _store = new(Environment.Payloads, _verifier);
+        _deltaStore = new(Environment.Payloads, _verifier, PayloadStore.DeltaName, "delta.json");
         _defender = defender ?? new DefenderSystem(new MicrosoftSignatureVerifier());
     }
     /// <summary>Rereads only Defender's version, which may change while the window is open. True when it did.</summary>
@@ -55,10 +61,27 @@ public sealed class UpdateSession : IDisposable
     {
         Computer = await Task.Run(_defender.ReadStatus, token);
         Log.Write($"Defender במחשב: גרסה {Computer.Version?.ToString() ?? "לא ידועה"}, פועל: {Computer.Running switch { true => "כן", false => "לא", _ => "לא ידוע" }}. {Computer.Detail}");
-        Local = null;
+        _full = _delta = Local = null;
         LocalError = null;
-        try { Local = await _store.ReadAsync(token); }
+        try { _full = await _store.ReadAsync(token); }
         catch (Exception ex) when (ex is not OperationCanceledException) { LocalError = "העדכון השמור פגום."; Log.Write(LocalError, ex); }
+        if (_full is not null)
+            try { _delta = await _deltaStore.ReadAsync(token); }
+            // The full package still works without it; the next download replaces it.
+            catch (Exception ex) when (ex is not OperationCanceledException) { Log.Write("העדכון החלקי השמור פגום.", ex); }
+        Combine();
+    }
+    // A small package counts only when it is newer than the full one and built on its base.
+    private void Combine()
+    {
+        if (_full is null || _delta is not null && (!UpdatePolicy.SameBase(_full.Version, _delta.Version) || _delta.Version <= _full.Version)) _delta = null;
+        Local = _delta ?? _full;
+    }
+    private async Task<RemotePayload?> CheckDeltaAsync(CancellationToken token)
+    {
+        if (!CanDownload || UpdatePolicy.NeedsFull(_full, Remote!)) return null;
+        try { return await _catalog.CheckDeltaAsync(Remote!, token); }
+        catch (Exception ex) when (!token.IsCancellationRequested) { Log.Write("העדכון החלקי לא זמין; תורד החבילה המלאה.", ex); return null; }
     }
     public async Task CheckNetworkAsync(CancellationToken token)
     {
@@ -66,10 +89,12 @@ public sealed class UpdateSession : IDisposable
         try
         {
         Remote = null;
+        _remoteDelta = null;
         var appCheck = CheckAppAsync(token);
         try
         {
             Remote = await _catalog.CheckAsync(token);
+            _remoteDelta = await CheckDeltaAsync(token);
             LastRemote = Remote;
             LastCheck = DateTimeOffset.Now;
             NetworkMessage = "הבדיקה האחרונה: " + DateTime.Now.ToString("HH:mm");
@@ -133,9 +158,15 @@ public sealed class UpdateSession : IDisposable
         Remote = await _catalog.CheckAsync(token);
         if (Remote.Version is null) throw new InvalidOperationException("גרסת העדכון בשרת אינה ידועה. לא ניתן לקבוע שנדרשת הורדה.");
         if (!CanDownload) { Log.Write("הקובץ על ה־USB כבר מעודכן מול Microsoft."); return; }
-        var candidate = await _downloader.DownloadAsync(Remote, Environment.Payloads, progress, token);
+        _remoteDelta = await CheckDeltaAsync(token);
+        var target = _remoteDelta ?? Remote;
+        var candidate = await _downloader.DownloadAsync(target, Environment.Payloads, progress, token);
         progress.Report(new(0, null, "מאמת חתימה וגרסת קובץ…"));
-        try { Local = await _store.CommitAsync(candidate, Remote.Version, token); }
+        try
+        {
+            if (_remoteDelta is null) _full = await _store.CommitAsync(candidate, Remote.Version, token, Remote.Engine);
+            else _delta = await _deltaStore.CommitAsync(candidate, Remote.Version, token, Remote.Engine);
+        }
         catch (Exception ex) when (ex is InvalidDataException or System.Security.Cryptography.CryptographicException)
         {
             // A complete but invalid transfer must not be reused on the next attempt.
@@ -143,18 +174,29 @@ public sealed class UpdateSession : IDisposable
             throw;
         }
         ResumableDownloader.ClearCompleted(Environment.Payloads);
+        Combine();
         LocalError = null;
-        Log.Write($"גרסה {Local.Version} מוכנה ב־USB. אפשר להעביר את ההתקן.");
+        Log.Write($"גרסה {Local!.Version} מוכנה ב־USB. אפשר להעביר את ההתקן.");
     }
     public async Task InstallAsync(bool elevated, CancellationToken token)
     {
         await ReadLocalAsync(token);
         if (!CanInstall) throw new InvalidOperationException(Computer.Detail.Length > 0 ? Computer.Detail : "אין קובץ חדש יותר שניתן להתקין במחשב זה.");
-        if (elevated) await _defender.InstallElevatedAsync(Local!);
-        else await _defender.InstallAsync(Local!, token);
+        var plan = UpdatePolicy.InstallPlan(Computer.Version!, _full!, _delta);
+        try { await RunPlanAsync(plan, elevated, token); }
+        catch (InvalidOperationException ex) when (_delta is not null && plan.Count == 1 && plan[0] == _delta && _full!.Version > Computer.Version)
+        {
+            Log.Write("העדכון החלקי לא הספיק; מתקין גם את החבילה המלאה.", ex);
+            await RunPlanAsync([_full, _delta], elevated, token);
+        }
         Computer = await Task.Run(_defender.ReadStatus);
         if (!UpdatePolicy.ReachedTarget(Computer.Version, Local!.Version)) throw new InvalidOperationException("Defender לא הגיע לגרסת היעד. ההתקנה לא אומתה.");
         Log.Write($"ההתקנה אומתה. גרסת המחשב: {Computer.Version}");
+    }
+    private async Task RunPlanAsync(IReadOnlyList<Payload> plan, bool elevated, CancellationToken token)
+    {
+        if (elevated) { await _defender.InstallElevatedAsync(plan); return; }
+        foreach (var payload in plan) await _defender.InstallAsync(payload, token);
     }
     public async Task StartDefenderAsync()
     {

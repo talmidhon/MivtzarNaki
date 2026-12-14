@@ -332,7 +332,7 @@ public sealed class RevisionTests : IDisposable
         public bool ReachTarget; public int Repairs, Installs;
         public DefenderStatus ReadStatus() => Status;
         public Task InstallAsync(Payload payload, CancellationToken token) { Installs++; if (ReachTarget) Status = Status with { Version = payload.Version }; return Task.CompletedTask; }
-        public Task InstallElevatedAsync(Payload payload) => InstallAsync(payload, default);
+        public Task InstallElevatedAsync(IReadOnlyList<Payload> payloads) => InstallAsync(payloads[^1], default);
         public Task StartServiceAsync() { Repairs++; Status = Status with { Running = true }; return Task.CompletedTask; }
     }
 }

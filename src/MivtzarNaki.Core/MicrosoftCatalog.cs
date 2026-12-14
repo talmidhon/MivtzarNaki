@@ -17,11 +17,38 @@ public sealed partial class MicrosoftCatalog(HttpClient http)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         void Wait() => deadline.CancelAfter(TimeSpan.FromSeconds(90));
+        var file = await ProbeAsync(DownloadUri, deadline, Wait);
         Wait();
-        using var request = new HttpRequestMessage(HttpMethod.Head, DownloadUri);
+        using var versionResponse = await http.GetAsync(VersionUri, deadline.Token);
+        EnsureMicrosoft(versionResponse.RequestMessage?.RequestUri ?? VersionUri);
+        MetadataRetry.EnsureSuccess(versionResponse);
+        var page = await versionResponse.Content.ReadAsStringAsync(deadline.Token);
+        return file with { Version = ParseVersion(page), Engine = ParseEngine(page) };
+    }
+
+    /// <summary>
+    /// The small package on top of the base of the full one, or null when Microsoft has none:
+    /// without the exact engine version the server answers with the full package instead.
+    /// </summary>
+    public async Task<RemotePayload?> CheckDeltaAsync(RemotePayload full, CancellationToken token)
+    {
+        if (full.Version is null || full.Engine is null) return null;
+        var root = $"{full.Version.Major}.{full.Version.Minor}.0.0";
+        var address = new Uri($"{DownloadUri.AbsoluteUri}&eng={full.Engine}&avdelta={root}&asdelta={root}");
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
+        void Wait() => deadline.CancelAfter(TimeSpan.FromSeconds(90));
+        var file = await ProbeAsync(address, deadline, Wait);
+        return file.Uri.AbsolutePath.EndsWith("/mpam-d.exe", StringComparison.OrdinalIgnoreCase)
+            ? file with { Version = full.Version, Engine = full.Engine } : null;
+    }
+
+    private async Task<RemotePayload> ProbeAsync(Uri address, CancellationTokenSource deadline, Action wait)
+    {
+        wait();
+        using var request = new HttpRequestMessage(HttpMethod.Head, address);
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
         MetadataRetry.EnsureSuccess(response);
-        var uri = response.RequestMessage?.RequestUri ?? DownloadUri;
+        var uri = response.RequestMessage?.RequestUri ?? address;
         EnsureMicrosoft(uri);
         var size = response.Content.Headers.ContentLength;
         var etag = response.Headers.ETag is { IsWeak: false } tag ? tag.ToString() : null;
@@ -29,7 +56,7 @@ public sealed partial class MicrosoftCatalog(HttpClient http)
         var rangeSupport = false;
         if (size > 0 && (etag is not null || modified is not null))
         {
-            Wait();
+            wait();
             using var probe = new HttpRequestMessage(HttpMethod.Get, uri);
             probe.Headers.Range = new RangeHeaderValue(0, 0);
             SetValidator(probe, etag, modified);
@@ -39,18 +66,19 @@ public sealed partial class MicrosoftCatalog(HttpClient http)
             var range = part.Content.Headers.ContentRange;
             rangeSupport = part.StatusCode == HttpStatusCode.PartialContent && range?.From == 0 && range.To == 0 && range.Length == size;
         }
-        Wait();
-        using var versionResponse = await http.GetAsync(VersionUri, deadline.Token);
-        EnsureMicrosoft(versionResponse.RequestMessage?.RequestUri ?? VersionUri);
-        MetadataRetry.EnsureSuccess(versionResponse);
-        var version = ParseVersion(await versionResponse.Content.ReadAsStringAsync(deadline.Token));
-        return new(uri, version, size, etag, modified, rangeSupport);
+        return new(uri, null, size, etag, modified, rangeSupport);
     }
 
     public static Version? ParseVersion(string html)
     {
         var text = WebUtility.HtmlDecode(Tags().Replace(html, " "));
         var match = VersionPattern().Match(text);
+        return match.Success && Version.TryParse(match.Groups[1].Value, out var version) ? version : null;
+    }
+    public static Version? ParseEngine(string html)
+    {
+        var text = WebUtility.HtmlDecode(Tags().Replace(html, " "));
+        var match = EnginePattern().Match(text);
         return match.Success && Version.TryParse(match.Groups[1].Value, out var version) ? version : null;
     }
     public static void SetValidator(HttpRequestMessage request, string? etag, DateTimeOffset? modified)
@@ -66,4 +94,6 @@ public sealed partial class MicrosoftCatalog(HttpClient http)
     [GeneratedRegex("<[^>]+>")] private static partial Regex Tags();
     [GeneratedRegex(@"Latest security intelligence update[\s\S]*?\bVersion\s*:\s*(\d+\.\d+\.\d+\.\d+)", RegexOptions.IgnoreCase)]
     private static partial Regex VersionPattern();
+    [GeneratedRegex(@"Latest security intelligence update[\s\S]*?\bEngine Version\s*:\s*(\d+\.\d+\.\d+\.\d+)", RegexOptions.IgnoreCase)]
+    private static partial Regex EnginePattern();
 }
