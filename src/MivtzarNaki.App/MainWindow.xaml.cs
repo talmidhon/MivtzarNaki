@@ -54,6 +54,14 @@ public sealed partial class MainWindow : Window
             _operation?.Cancel();
         };
         Closed += (_, _) => { _closed = true; _timer.Stop(); _contrastTimer.Stop(); _lifetime.Cancel(); };
+        // Coming back to the window: Defender may have changed meanwhile. No network and no rehashing.
+        Activated += async (_, args) =>
+        {
+            if (args.WindowActivationState == WindowActivationState.Deactivated || !_timer.IsEnabled || _busy || _checking || _fixture is not null) return;
+            try { if (await _session.ReadComputerAsync(_lifetime.Token) && !_closed) Render(); }
+            catch (OperationCanceledException) when (_closed) { }
+            catch (Exception ex) { _session.Log.Write("קריאת מצב Defender נכשלה.", ex); }
+        };
         _timer.Tick += async (_, _) => { if (!_busy && !_checking) await RefreshAsync(false); };
     }
     private async void Loaded(object sender, RoutedEventArgs args)

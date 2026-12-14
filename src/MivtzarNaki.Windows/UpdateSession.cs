@@ -42,6 +42,15 @@ public sealed class UpdateSession : IDisposable
         _store = new(Environment.Payloads, _verifier);
         _defender = defender ?? new DefenderSystem(new MicrosoftSignatureVerifier());
     }
+    /// <summary>Rereads only Defender's version, which may change while the window is open. True when it did.</summary>
+    public async Task<bool> ReadComputerAsync(CancellationToken token)
+    {
+        var current = await Task.Run(_defender.ReadStatus, token);
+        if (current == Computer) return false;
+        Computer = current;
+        Log.Write($"Defender במחשב השתנה: גרסה {current.Version?.ToString() ?? "לא ידועה"}. {current.Detail}");
+        return true;
+    }
     public async Task ReadLocalAsync(CancellationToken token)
     {
         Computer = await Task.Run(_defender.ReadStatus, token);
