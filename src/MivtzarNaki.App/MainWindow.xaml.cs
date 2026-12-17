@@ -353,7 +353,8 @@ public sealed partial class MainWindow : Window
         if (release == _announcedApp) return;
         _announcedApp = release;
         var feed = _fixture == "appupdate"
-            ? new AppRelease("9.9.9", "", "", "", WhatsNew: "תיקון בבדיקת החיבור.\nתאריכים עבריים.", ButtonText: "הסבר מלא", ButtonUrl: "https://github.com/talmidhon/MivtzarNaki")
+            ? new AppRelease("9.9.9", "", "", "", WhatsNew: "תיקון בבדיקת החיבור.", ButtonText: "הסבר מלא", ButtonUrl: "https://github.com/talmidhon/MivtzarNaki",
+                History: [new("9.9.9", "תיקון בבדיקת החיבור.\nתאריכים עבריים."), new("9.8.0", "עדכון חלקי: יורדים רק כמה MB."), new("9.7.1", "מצב Defender מתרענן בחזרה לחלון.")]).For(new Version(9, 7, 0))
             : _session.NewApp;
         static bool Has(string? text) => !string.IsNullOrWhiteSpace(text);
         AppCard.Severity = feed?.Critical == true ? InfoBarSeverity.Error : InfoBarSeverity.Informational;
