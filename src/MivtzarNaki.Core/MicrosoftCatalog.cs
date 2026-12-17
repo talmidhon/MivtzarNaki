@@ -48,6 +48,7 @@ public sealed partial class MicrosoftCatalog(HttpClient http)
         using var request = new HttpRequestMessage(HttpMethod.Head, address);
         using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
         MetadataRetry.EnsureSuccess(response);
+        MetadataRetry.EnsureFile(response);
         var uri = response.RequestMessage?.RequestUri ?? address;
         EnsureMicrosoft(uri);
         var size = response.Content.Headers.ContentLength;

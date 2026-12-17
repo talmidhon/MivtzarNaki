@@ -205,6 +205,7 @@ public sealed partial class MainWindow : Window
     }
     private static string FriendlyError(Exception ex) => ex switch
     {
+        BlockedByFilterException => ex.Message,
         HttpRequestException => "אין חיבור לשרת.",
         UnauthorizedAccessException => "אין הרשאה.",
         IOException => "שגיאת קבצים. בדוק שיש מקום פנוי.",

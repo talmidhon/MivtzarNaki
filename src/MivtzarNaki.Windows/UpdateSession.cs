@@ -114,7 +114,15 @@ public sealed class UpdateSession : IDisposable
             Log.Write(Remote.Version is null ? "שרת ההורדה זמין; מספר הגרסה לא זוהה." : $"גרסה ב־Microsoft: {Remote.Version}");
         }
         catch (Exception ex) when (!token.IsCancellationRequested)
-        { NetworkMessage = "לא ניתן לבדוק עדכניות מול Microsoft. אפשר להשתמש בעדכון המקומי."; Log.Write(NetworkMessage, ex); }
+        {
+            NetworkMessage = ex switch
+            {
+                BlockedByFilterException => "הסינון חוסם את הגישה ל־Microsoft. אפשר להשתמש בעדכון המקומי.",
+                WebPageInsteadOfFileException => "התקבל דף אינטרנט במקום הקובץ מ־Microsoft. אפשר להשתמש בעדכון המקומי.",
+                _ => "לא ניתן לבדוק עדכניות מול Microsoft. אפשר להשתמש בעדכון המקומי."
+            };
+            Log.Write(NetworkMessage, ex);
+        }
         await appCheck;
         token.ThrowIfCancellationRequested();
         }

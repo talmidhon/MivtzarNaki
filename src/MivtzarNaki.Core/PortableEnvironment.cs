@@ -49,10 +49,12 @@ public sealed class ActivityLog(PortableEnvironment environment)
     public static string Scrub(string text) =>
         System.Text.RegularExpressions.Regex.Replace(text, @"(?<=[\\/]Users[\\/])[^\\/\r\n""'|:]+", "<user>",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    /// <summary>Failures that are routine on a bad network: one line says it all, no stack trace.</summary>
     public static bool IsNoConnection(Exception error)
     {
         for (var e = error; e is not null; e = e.InnerException)
-            if (e is System.Net.Sockets.SocketException s && s.SocketErrorCode is
+            if (e is BlockedByFilterException or WebPageInsteadOfFileException) return true;
+            else if (e is System.Net.Sockets.SocketException s && s.SocketErrorCode is
                 System.Net.Sockets.SocketError.HostNotFound or System.Net.Sockets.SocketError.TryAgain
                 or System.Net.Sockets.SocketError.NoData or System.Net.Sockets.SocketError.NetworkUnreachable
                 or System.Net.Sockets.SocketError.NetworkDown or System.Net.Sockets.SocketError.HostUnreachable)

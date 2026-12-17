@@ -105,7 +105,9 @@ public sealed class ResumableDownloader(HttpClient http, TimeSpan? retryDelay = 
                 deadline.CancelAfter(TimeSpan.FromSeconds(90));
                 using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
                 MicrosoftCatalog.EnsureMicrosoft(response.RequestMessage?.RequestUri ?? remote.Uri);
+                MetadataRetry.EnsureNotBlocked(response);
                 response.EnsureSuccessStatusCode();
+                MetadataRetry.EnsureFile(response);
                 if (remote.Resumable)
                 {
                     var range = response.Content.Headers.ContentRange;
@@ -126,6 +128,8 @@ public sealed class ResumableDownloader(HttpClient http, TimeSpan? retryDelay = 
                     deadline.CancelAfter(TimeSpan.FromSeconds(90));
                     var read = await input.ReadAsync(buffer, deadline.Token);
                     if (read == 0) break;
+                    // Only the very start of the file says what it is; a later part may begin with any byte.
+                    if (start == 0 && written == 0 && MetadataRetry.LooksLikeWebPage(buffer.AsSpan(0, read))) throw new WebPageInsteadOfFileException();
                     if (expected is not null && written + read > expected) throw new InvalidDataException("ההורדה נכשלה. נסה שוב.");
                     await output.WriteAsync(buffer.AsMemory(0, read), token);
                     written += read;
@@ -135,7 +139,7 @@ public sealed class ResumableDownloader(HttpClient http, TimeSpan? retryDelay = 
                 if (expected is not null && written != expected) throw new IOException("ההורדה נכשלה. נסה שוב.");
                 return;
             }
-            catch (Exception ex) when (!token.IsCancellationRequested && attempt < 2 && ex is not RangeRejectedException && ex is not InvalidDataException && ex is IOException or HttpRequestException or OperationCanceledException)
+            catch (Exception ex) when (!token.IsCancellationRequested && attempt < 2 && ex is not RangeRejectedException && ex is not InvalidDataException && ex is not BlockedByFilterException && ex is IOException or HttpRequestException or OperationCanceledException)
             {
                 await Task.Delay((retryDelay ?? TimeSpan.FromSeconds(1)) * (1 << attempt), token);
             }

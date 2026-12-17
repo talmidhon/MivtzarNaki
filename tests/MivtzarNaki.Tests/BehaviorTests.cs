@@ -162,6 +162,40 @@ public sealed class BehaviorTests : IDisposable
     }
 
     [Fact]
+    public async Task FilterAnswer418StopsAtOnceWithItsOwnMessage()
+    {
+        var calls = 0;
+        using var http = new HttpClient(new Handler(r => { calls++; return new((HttpStatusCode)418) { RequestMessage = r }; }));
+        var error = await Assert.ThrowsAsync<BlockedByFilterException>(() => new ResumableDownloader(http, TimeSpan.Zero).DownloadAsync(Remote(100), _root, Progress, default));
+        Assert.Contains("הסינון חסם", error.Message);
+        Assert.Equal(1, calls);
+    }
+
+    [Theory]
+    [InlineData("text/html", "<html>blocked</html>")]
+    [InlineData("application/octet-stream", "﻿ \n<!DOCTYPE html><html>blocked</html>")]
+    public async Task PageInPlaceOfTheFileIsAnErrorAndLeavesNothingBehind(string type, string body)
+    {
+        using var http = new HttpClient(new Handler(r =>
+        {
+            var content = new ByteArrayContent(System.Text.Encoding.UTF8.GetBytes(body));
+            content.Headers.ContentType = new(type);
+            return new(HttpStatusCode.OK) { Content = content, RequestMessage = r };
+        }));
+        await Assert.ThrowsAsync<WebPageInsteadOfFileException>(() => new ResumableDownloader(http, TimeSpan.Zero).DownloadAsync(Remote(100), _root, Progress, default));
+        Assert.False(File.Exists(Path.Combine(_root, "candidate.exe")));
+    }
+
+    [Fact]
+    public void OnlyAPageIsTakenForAPage()
+    {
+        Assert.False(MetadataRetry.LooksLikeWebPage("MZ\x90\0"u8));
+        Assert.False(MetadataRetry.LooksLikeWebPage(ReadOnlySpan<byte>.Empty));
+        Assert.True(MetadataRetry.LooksLikeWebPage("<html>"u8));
+        Assert.True(MetadataRetry.LooksLikeWebPage("\n\t <?xml"u8));
+    }
+
+    [Fact]
     public async Task ChangedValidatorIsRejected()
     {
         using var http = new HttpClient(new Handler(r => { var response = Response(r, new byte[100]); response.Headers.ETag = new("\"two\""); return response; }));
