@@ -52,6 +52,17 @@ public sealed class DeltaTests
     public void ServiceComingUpOrGoingDownIsNeitherRunningNorStopped(System.ServiceProcess.ServiceControllerStatus status, bool? running) =>
         Assert.Equal(running, MivtzarNaki.Windows.DefenderSystem.ServiceRunning(status));
 
+    [Theory]
+    [InlineData("mpam-fe.exe", "AntiMalware Definition Update", true)]
+    [InlineData("mpam-d.exe", "AntiMalware Definition Update", true)]
+    [InlineData("mpam-d.exe", "something new", true)]
+    [InlineData("renamed.exe", "AntiMalware Definition Update", true)]
+    [InlineData("MsMpEng.exe", "Antimalware Service Executable", false)]
+    [InlineData("mpam-other.exe", "Microsoft tool", false)]
+    [InlineData(null, null, false)]
+    public void OnlyDefenderUpdatePackagesPassTheContentCheck(string? original, string? description, bool allowed) =>
+        Assert.Equal(allowed, MivtzarNaki.Windows.MicrosoftSignatureVerifier.IsDefenderPackage(original, description));
+
     [Fact]
     public void ReadsEngineFromMicrosoftPage() => Assert.Equal(new Version(1, 1, 26110, 6),
         MicrosoftCatalog.ParseEngine("<h2>Latest security intelligence update</h2> Version: <span>1.465.81.0</span> Engine Version: <span>1.1.26110.6</span>"));

@@ -21,11 +21,20 @@ public sealed class MicrosoftSignatureVerifier : IPayloadVerifier
         if (!Version.TryParse(info.ProductVersion?.Split(' ', '+')[0], out var version) || version.Major != 1)
             throw new InvalidDataException("הקובץ אינו עדכון Defender תקין.");
         // Restrict the signed file to Defender update packages, not any Microsoft executable.
-        if (!(info.OriginalFilename?.StartsWith("mpam", StringComparison.OrdinalIgnoreCase) == true ||
-              info.FileDescription?.Contains("Antimalware", StringComparison.OrdinalIgnoreCase) == true))
+        if (!IsDefenderPackage(info.OriginalFilename, info.FileDescription))
             throw new InvalidDataException("הקובץ אינו עדכון Defender תקין.");
         return new(path, version, guard.Length, await PayloadStore.HashAsync(path, token), signed);
     }
+
+    /// <summary>
+    /// Either exact sign is enough, so a rename on Microsoft's side of one does not stop updates:
+    /// the original file name of the full or the small package, or the description both carry
+    /// (seen on the full and the small packages). A loose match such as "contains Antimalware" would also take MsMpEng.exe.
+    /// </summary>
+    public static bool IsDefenderPackage(string? originalFilename, string? description) =>
+        string.Equals(originalFilename?.Trim(), "mpam-fe.exe", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(originalFilename?.Trim(), "mpam-d.exe", StringComparison.OrdinalIgnoreCase) ||
+        string.Equals(description?.Trim(), "AntiMalware Definition Update", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>Verifies the Microsoft signature and returns when the file was signed.</summary>
     public static DateTime? VerifyPublisher(string path)
