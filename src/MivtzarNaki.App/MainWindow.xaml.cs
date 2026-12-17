@@ -317,7 +317,7 @@ public sealed partial class MainWindow : Window
         culture.DateTimeFormat.Calendar = new System.Globalization.HebrewCalendar();
         return date.ToString("d בMMMM yyyy", culture);
     }
-    private static string Size(long bytes) => $"\u2066{Math.Floor(bytes / 1048576d):0} MB\u2069"; // Down, never up: 19.8 is 19.
+    private static string Size(long bytes) => $"\u2066{(Math.Floor(bytes / 1048576d * 100) / 100).ToString("0.00", System.Globalization.CultureInfo.InvariantCulture)} MB\u2069"; // Two digits, cut and never rounded up.
     // Users pay for data: say how much before they press.
     private void ShowDownloadSize(long? bytes, bool offered) =>
         UsbCaption.Text = bytes > 0 && (offered || _usbCurrent) ? $"{(offered ? "גודל ההורדה" : "גודל הקובץ")}: {Size(bytes.Value)}" : "";

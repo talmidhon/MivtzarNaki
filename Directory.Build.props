@@ -4,7 +4,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
     <Deterministic>true</Deterministic>
-    <Version>0.10.2</Version>
+    <Version>0.10.3</Version>
     <Company>talmidhon</Company>
     <Product>מבצר נקי</Product>
     <Copyright>talmidhon</Copyright>
