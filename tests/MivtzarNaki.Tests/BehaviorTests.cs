@@ -161,6 +161,36 @@ public sealed class BehaviorTests : IDisposable
         Assert.Equal(2, calls);
     }
 
+    private const string Versioned = "https://definitionupdates.microsoft.com/packages/content/mpam-fe.exe?packageType=Signatures&packageVersion=1.467.45.0&arch=amd64&engineVersion=1.1.26110.10";
+
+    [Theory]
+    [InlineData(Versioned, true)]
+    [InlineData("https://definitionupdates.microsoft.com/packages/content/mpam-d.exe?packageVersion=1.467.45.0&engineVersion=1.1.26110.10", false)]
+    [InlineData("https://definitionupdates.microsoft.com/packages/content/mpam-fe.exe?packageVersion=1.467.45.0", false)]
+    [InlineData("https://definitionupdates.microsoft.com/packages/content/mpam-fe.exe?packageVersion=oops&engineVersion=1.1.26110.10", false)]
+    [InlineData("https://definitionupdates.microsoft.com/packages/content/mpam-fe.exe?packageVersion=2.1.1.1&engineVersion=1.1.1.1", false)]
+    public void VersionsAreReadFromTheDownloadAddressOnlyWhenBothAreThere(string address, bool found)
+    {
+        var parsed = MicrosoftCatalog.ParseVersionedUrl(new(address));
+        Assert.Equal(found, parsed is not null);
+        if (found) Assert.Equal((new Version(1, 467, 45, 0), new Version(1, 1, 26110, 10)), parsed!.Value);
+    }
+
+    [Fact]
+    public async Task CatalogTakesTheVersionFromTheAddressWithoutAskingThePage()
+    {
+        var pageRequests = 0;
+        using var http = new HttpClient(new Handler(r =>
+        {
+            if (r.RequestUri!.Host == "www.microsoft.com") { pageRequests++; return new(HttpStatusCode.NotFound) { RequestMessage = r }; }
+            return new(HttpStatusCode.OK) { Content = new ByteArrayContent(new byte[10]), RequestMessage = new(HttpMethod.Head, Versioned) };
+        }));
+        var remote = await new MicrosoftCatalog(http).CheckAsync(default);
+        Assert.Equal(new Version(1, 467, 45, 0), remote.Version);
+        Assert.Equal(new Version(1, 1, 26110, 10), remote.Engine);
+        Assert.Equal(0, pageRequests);
+    }
+
     [Fact]
     public async Task FilterAnswer418StopsAtOnceWithItsOwnMessage()
     {

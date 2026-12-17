@@ -18,6 +18,8 @@ public sealed partial class MicrosoftCatalog(HttpClient http)
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         void Wait() => deadline.CancelAfter(TimeSpan.FromSeconds(90));
         var file = await ProbeAsync(DownloadUri, deadline, Wait);
+        // The address the download link leads to names the very file that would be downloaded; the page is only a fallback.
+        if (ParseVersionedUrl(file.Uri) is var (urlVersion, urlEngine)) return file with { Version = urlVersion, Engine = urlEngine };
         Wait();
         using var versionResponse = await http.GetAsync(VersionUri, deadline.Token);
         EnsureMicrosoft(versionResponse.RequestMessage?.RequestUri ?? VersionUri);
@@ -70,6 +72,14 @@ public sealed partial class MicrosoftCatalog(HttpClient http)
         return new(uri, null, size, etag, modified, rangeSupport);
     }
 
+    /// <summary>The package and engine versions in the address of the full package, or null when either is missing.</summary>
+    public static (Version Package, Version Engine)? ParseVersionedUrl(Uri uri)
+    {
+        if (!uri.AbsolutePath.EndsWith("/mpam-fe.exe", StringComparison.OrdinalIgnoreCase)) return null;
+        var query = System.Web.HttpUtility.ParseQueryString(uri.Query);
+        return Version.TryParse(query["packageVersion"], out var package) && package.Major == 1 && package.Revision >= 0
+            && Version.TryParse(query["engineVersion"], out var engine) && engine.Revision >= 0 ? (package, engine) : null;
+    }
     public static Version? ParseVersion(string html)
     {
         var text = WebUtility.HtmlDecode(Tags().Replace(html, " "));
