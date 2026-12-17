@@ -4,7 +4,7 @@
     "sha256":  "40DDD366C906EED0FE68ACC8197C24DD06A92CD6F6ED1EAE88C5B4E85D3FAC81",
     "message":  "",
     "title":  "",
-    "whats_new":  "",
+    "whats_new":  "בלי חיבור לאינטרנט התוכנה לא מנסה להתחבר, ובודקת מיד כשהחיבור חוזר.\nגודל ההורדה מוצג עם שתי ספרות אחרי הנקודה.\nהיומן קצר וברור יותר.",
     "button_text":  "",
     "button_url":  "",
     "is_critical":  false,
