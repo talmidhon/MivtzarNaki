@@ -14,6 +14,9 @@ public sealed class UpdateSession : IDisposable
     private RemotePayload? _remoteDelta;
     private readonly IDefenderOperations _defender;
     private readonly SemaphoreSlim _networkGate = new(1, 1);
+    private bool _offlineLogged;
+    /// <summary>Replaceable so tests need no real adapter.</summary>
+    public Func<bool> NetworkAvailable { get; set; } = NetworkProbe.HasConnection;
     public string? LocalError { get; private set; }
     public RemotePayload? LastRemote { get; private set; }
     public DateTimeOffset? LastCheck { get; private set; }
@@ -90,6 +93,16 @@ public sealed class UpdateSession : IDisposable
         {
         Remote = null;
         _remoteDelta = null;
+        if (!NetworkAvailable())
+        {
+            // No adapter is up: nothing to try, and nothing to repeat in the log.
+            NewApp = null;
+            AppMessage = "לא ניתן לבדוק עדכון למבצר נקי";
+            NetworkMessage = "אין חיבור לאינטרנט.";
+            if (!_offlineLogged) { Log.Write("אין חיבור לרשת; לא נבדק מול Microsoft."); _offlineLogged = true; }
+            return;
+        }
+        _offlineLogged = false;
         var appCheck = CheckAppAsync(token);
         try
         {

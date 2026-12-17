@@ -16,6 +16,22 @@ public sealed class BehaviorTests : IDisposable
     public void Dispose() => Directory.Delete(_root, true);
 
     [Fact]
+    public async Task NoAdapterSkipsTheChecksAndLogsOnce()
+    {
+        var calls = 0;
+        using var session = new UpdateSession(new HttpClient(new Handler(_ => { calls++; throw new HttpRequestException("offline"); })), _root) { NetworkAvailable = () => false };
+        await session.CheckNetworkAsync(default);
+        await session.CheckNetworkAsync(default);
+        Assert.Equal(0, calls);
+        Assert.Null(session.Remote);
+        Assert.Equal("אין חיבור לאינטרנט.", session.NetworkMessage);
+        var text = File.ReadAllText(Path.Combine(session.Environment.Data, "diagnostic.log"));
+        Assert.Single(text.Split('\n'), l => l.Contains("אין חיבור לרשת"));
+        session.NetworkAvailable = () => true;
+        await session.CheckNetworkAsync(default);
+        Assert.True(calls > 0);
+    }
+    [Fact]
     public async Task OfflineSessionRetainsLocalOperationWithoutOfferingDownload()
     {
         using var session = new UpdateSession(new HttpClient(new Handler(_ => throw new HttpRequestException("offline"))), _root);

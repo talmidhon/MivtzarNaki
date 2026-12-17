@@ -314,6 +314,19 @@ public sealed class RevisionTests : IDisposable
         Assert.True(new FileInfo(Path.Combine(env.Data, "diagnostic.log")).Length < 520 * 1024);
         Assert.True(new FileInfo(Path.Combine(env.Data, "diagnostic.log.previous")).Length < 520 * 1024);
     }
+    [Fact]
+    public void MissingConnectionIsLoggedWithoutStackTrace()
+    {
+        var env = new PortableEnvironment(_root); var log = new ActivityLog(env);
+        var offline = new HttpRequestException("No such host is known. (gitlab.com:443)",
+            new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.HostNotFound));
+        log.Write("לא ניתן לבדוק", offline);
+        log.Write("שגיאה אחרת", new IOException("boom"));
+        var text = File.ReadAllText(Path.Combine(env.Data, "diagnostic.log"));
+        Assert.Contains("לא ניתן לבדוק — No such host is known. (gitlab.com:443)", text);
+        Assert.DoesNotContain("SocketException", text);
+        Assert.Contains("System.IO.IOException: boom", text);
+    }
     private static async Task MakeApp(string path, string content)
     {
         Directory.CreateDirectory(path);

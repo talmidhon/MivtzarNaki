@@ -49,6 +49,16 @@ public sealed class ActivityLog(PortableEnvironment environment)
     public static string Scrub(string text) =>
         System.Text.RegularExpressions.Regex.Replace(text, @"(?<=[\\/]Users[\\/])[^\\/\r\n""'|:]+", "<user>",
             System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+    public static bool IsNoConnection(Exception error)
+    {
+        for (var e = error; e is not null; e = e.InnerException)
+            if (e is System.Net.Sockets.SocketException s && s.SocketErrorCode is
+                System.Net.Sockets.SocketError.HostNotFound or System.Net.Sockets.SocketError.TryAgain
+                or System.Net.Sockets.SocketError.NoData or System.Net.Sockets.SocketError.NetworkUnreachable
+                or System.Net.Sockets.SocketError.NetworkDown or System.Net.Sockets.SocketError.HostUnreachable)
+                return true;
+        return false;
+    }
     private readonly object _gate = new();
     private bool _introduced;
     public event Action<string>? Added;
@@ -63,7 +73,9 @@ public sealed class ActivityLog(PortableEnvironment environment)
                 var path = Path.Combine(environment.Data, "diagnostic.log");
                 if (File.Exists(path) && new FileInfo(path).Length > 512 * 1024) File.Move(path, path + ".previous", true);
                 // The whole exception: a report from another computer is all we get.
+                // Except an ordinary missing connection: one line says it all.
                 var detail = error?.ToString();
+                if (error is not null && IsNoConnection(error)) { line += " — " + error.Message.ReplaceLineEndings(" "); detail = null; }
                 if (detail?.Length > 8000) detail = detail[..8000];
                 var intro = _introduced ? "" : $"--- מבצר נקי {typeof(ActivityLog).Assembly.GetName().Version?.ToString(3)} | {System.Runtime.InteropServices.RuntimeInformation.OSDescription} {System.Runtime.InteropServices.RuntimeInformation.OSArchitecture} | {environment.Root}\n";
                 File.AppendAllText(path, Scrub(intro + line + (detail is null ? "" : "\n" + detail) + "\n"), Encoding.UTF8);

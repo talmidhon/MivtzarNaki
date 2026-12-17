@@ -16,6 +16,7 @@ public sealed partial class MainWindow : Window
     private bool _highContrast = RTLHelper.HighContrast;
     private CancellationTokenSource? _operation;
     private bool _busy, _installing, _closed, _checking, _localLoading, _offline;
+    private int _failures;
     private string? _fixture = Environment.GetCommandLineArgs().FirstOrDefault(a => a.StartsWith("--ui-fixture="))?.Split('=')[1];
     public MainWindow()
     {
@@ -53,7 +54,13 @@ public sealed partial class MainWindow : Window
             if (_installing) { args.Cancel = true; StatusText.Text = "המתן לסיום הפעולה."; return; }
             _operation?.Cancel();
         };
-        Closed += (_, _) => { _closed = true; _timer.Stop(); _contrastTimer.Stop(); _lifetime.Cancel(); };
+        // A connection coming back is checked at once, so no polling is needed while there is none.
+        System.Net.NetworkInformation.NetworkAvailabilityChangedEventHandler networkChanged = (_, e) =>
+        {
+            if (e.IsAvailable) DispatcherQueue.TryEnqueue(async () => { if (!_closed && _offline && _timer.IsEnabled && !_busy && !_checking) await RefreshAsync(false); });
+        };
+        System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged += networkChanged;
+        Closed += (_, _) => { _closed = true; _timer.Stop(); _contrastTimer.Stop(); _lifetime.Cancel(); System.Net.NetworkInformation.NetworkChange.NetworkAvailabilityChanged -= networkChanged; };
         // Coming back to the window: Defender may have changed meanwhile. No network and no rehashing.
         Activated += async (_, args) =>
         {
@@ -172,7 +179,9 @@ public sealed partial class MainWindow : Window
         {
             _checking = false;
             _offline = _session.Remote is null;
-            if (!_closed) { _timer.Interval = TimeSpan.FromSeconds(_session.Remote is null ? 30 : 900); Render(); }
+            // After a failure the wait grows: 30 seconds, 2 minutes, then 10. Success returns to 15 minutes.
+            _failures = _session.Remote is null ? _failures + 1 : 0;
+            if (!_closed) { _timer.Interval = TimeSpan.FromSeconds(_failures == 0 ? 900 : _failures == 1 ? 30 : _failures == 2 ? 120 : 600); Render(); }
         }
     }
     private async Task RunAsync(Func<CancellationToken, Task> action, bool installing = false)
