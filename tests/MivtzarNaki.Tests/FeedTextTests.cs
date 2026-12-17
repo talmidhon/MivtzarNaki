@@ -18,6 +18,34 @@ public class FeedTextTests
         Assert.False(newer.Critical);
     }
 
+    private const string History = ""","whats_new":"last","history":[{"version":"0.10.3","text":"c"},{"version":"0.10.0","text":"b"},{"version":"0.9.1","text":"a"}]""";
+
+    [Fact]
+    public void WhatsNewListsEveryReleaseSinceTheInstalledOneNewestFirst()
+    {
+        var text = Read(History).For(new Version(0, 9, 1)).WhatsNew!;
+        Assert.True(text.IndexOf("c") < text.IndexOf("b"));
+        Assert.Contains("0.10.3", text);
+        Assert.Contains("0.10.0", text);
+        Assert.DoesNotContain("0.9.1", text);
+    }
+
+    [Fact]
+    public void WhatsNewIsPlainTextWhenOnlyOneReleaseIsNewAndFallsBackWithoutHistory()
+    {
+        Assert.Equal("c", Read(History).For(new Version(0, 10, 0)).WhatsNew);
+        Assert.Equal("last", Read(History).For(new Version(0, 10, 3)).WhatsNew);
+        Assert.Equal("a", Read(""","whats_new":"a" """).For(new Version(0, 1, 0)).WhatsNew);
+    }
+
+    [Fact]
+    public void ARuleStillOverridesTheHistory()
+    {
+        var feed = Read(History + ""","rules":[{"max_version":"0.9.1","whats_new":"rule"}]""");
+        Assert.Equal("rule", feed.For(new Version(0, 9, 0)).WhatsNew);
+        Assert.Equal("c", feed.For(new Version(0, 10, 0)).WhatsNew);
+    }
+
     [Fact]
     public void OptionalBannerTextsAreReadAndOnlySecureLinksBecomeButtons()
     {

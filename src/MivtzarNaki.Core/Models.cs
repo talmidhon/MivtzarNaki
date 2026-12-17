@@ -26,8 +26,20 @@ public sealed record AppRelease(
     [property: JsonPropertyName("button_text")] string? ButtonText = null,
     [property: JsonPropertyName("button_url")] string? ButtonUrl = null,
     [property: JsonPropertyName("is_critical")] bool Critical = false,
-    [property: JsonPropertyName("rules")] IReadOnlyList<FeedRule>? Rules = null)
+    [property: JsonPropertyName("rules")] IReadOnlyList<FeedRule>? Rules = null,
+    [property: JsonPropertyName("history")] IReadOnlyList<HistoryEntry>? History = null)
 {
+    private const int MaxHistoryVersions = 5;
+    /// <summary>What changed in every release newer than the installed one, newest first. Null when the feed has no history for it.</summary>
+    private string? NotesSince(Version installed)
+    {
+        var newer = (History ?? [])
+            .Select(h => (Ok: System.Version.TryParse(h.Version, out var v), Number: v, h.Text))
+            .Where(h => h.Ok && h.Number! > installed && !string.IsNullOrWhiteSpace(h.Text))
+            .OrderByDescending(h => h.Number).Take(MaxHistoryVersions).ToList();
+        if (newer.Count == 0) return null;
+        return newer.Count == 1 ? newer[0].Text : string.Join("\n\n", newer.Select(h => $"גרסה ⁦{h.Number}⁩\n{h.Text}"));
+    }
     /// <summary>
     /// The banner texts for the installed version: the first matching rule replaces the fields it sets,
     /// and {latest_version} is filled in. What is downloaded and verified never changes.
@@ -39,7 +51,7 @@ public sealed record AppRelease(
             (string.IsNullOrWhiteSpace(own) ? general : own)?.Replace("{latest_version}", Version.TrimStart('v'));
         return this with
         {
-            Title = Fill(rule?.Title, Title), Message = Fill(rule?.Message, Message) ?? "", WhatsNew = Fill(rule?.WhatsNew, WhatsNew),
+            Title = Fill(rule?.Title, Title), Message = Fill(rule?.Message, Message) ?? "", WhatsNew = Fill(rule?.WhatsNew, NotesSince(installed) ?? WhatsNew),
             ButtonText = Fill(rule?.ButtonText, ButtonText), ButtonUrl = Fill(rule?.ButtonUrl, ButtonUrl), Critical = rule?.Critical ?? Critical
         };
     }
@@ -48,6 +60,10 @@ public sealed record AppRelease(
     [JsonIgnore]
     public Uri? Link => !string.IsNullOrWhiteSpace(ButtonText) && Uri.TryCreate(ButtonUrl, UriKind.Absolute, out var uri) && uri.Scheme == "https" ? uri : null;
 }
+/// <summary>What one release changed, for the "what's new" of someone who skipped it.</summary>
+public sealed record HistoryEntry(
+    [property: JsonPropertyName("version")] string Version,
+    [property: JsonPropertyName("text")] string Text);
 /// <summary>Different banner texts for a range of installed versions. An empty bound is open.</summary>
 public sealed record FeedRule(
     [property: JsonPropertyName("min_version")] string? MinVersion = null,
