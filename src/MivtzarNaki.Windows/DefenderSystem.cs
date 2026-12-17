@@ -19,6 +19,13 @@ public interface IDefenderOperations
 public sealed class DefenderSystem(MicrosoftSignatureVerifier verifier) : IDefenderOperations
 {
     public Task StartServiceAsync() => StartServiceWithConsentAsync();
+    /// <summary>Running or stopped; null while the service is starting or stopping, which is neither.</summary>
+    public static bool? ServiceRunning(System.ServiceProcess.ServiceControllerStatus status) => status switch
+    {
+        System.ServiceProcess.ServiceControllerStatus.Running => true,
+        System.ServiceProcess.ServiceControllerStatus.Stopped or System.ServiceProcess.ServiceControllerStatus.Paused => false,
+        _ => null
+    };
     public DefenderStatus ReadStatus()
     {
         try
@@ -31,10 +38,23 @@ public sealed class DefenderSystem(MicrosoftSignatureVerifier verifier) : IDefen
             var empty = signatures is not null && string.IsNullOrWhiteSpace(raw);
             if (empty) version = new Version(0, 0, 0, 0);
             DateTime? updated = !empty && signatures?.GetValue("AVSignatureApplied") is byte[] { Length: 8 } time ? DateTime.FromFileTime(BitConverter.ToInt64(time)) : null;
-            bool? running = null;
-            try { using var service = new System.ServiceProcess.ServiceController("WinDefend"); running = service.Status == System.ServiceProcess.ServiceControllerStatus.Running; }
+            Version.TryParse(signatures?.GetValue("EngineVersion")?.ToString(), out var engine);
+            bool? running = null; var changing = false;
+            try
+            {
+                using var service = new System.ServiceProcess.ServiceController("WinDefend");
+                // Just after start-up the service is still coming up: wait a moment instead of calling it stopped.
+                if (service.Status is System.ServiceProcess.ServiceControllerStatus.StartPending or System.ServiceProcess.ServiceControllerStatus.ContinuePending)
+                {
+                    try { service.WaitForStatus(System.ServiceProcess.ServiceControllerStatus.Running, TimeSpan.FromSeconds(5)); }
+                    catch (System.ServiceProcess.TimeoutException) { }
+                    service.Refresh();
+                }
+                running = ServiceRunning(service.Status);
+                changing = running is null;
+            }
             catch (InvalidOperationException) { }
-            return new(version, running, version is null ? "לא ניתן לזהות חתימות Defender במחשב." : running == false ? "שירות Defender אינו פועל." : "", updated);
+            return new(version, running, version is null ? "לא ניתן לזהות חתימות Defender במחשב." : running == false ? "שירות Defender אינו פועל." : changing ? "שירות Defender מתחיל או נעצר. רענן בעוד רגע." : "", updated, engine);
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException)
         { return new(null, null, "לא ניתן לקרוא את מצב Defender: " + ex.Message); }

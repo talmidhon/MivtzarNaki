@@ -8,7 +8,7 @@ public sealed record RemotePayload(Uri Uri, Version? Version, long? Size, string
     public string Identity => $"{Uri}|{Size}|{ETag}|{Modified:O}";
 }
 public sealed record Payload(string Path, Version Version, long Size, string Sha256, DateTime? Updated = null, string? Engine = null);
-public sealed record DefenderStatus(Version? Version, bool? Running, string Detail, DateTime? Updated = null);
+public sealed record DefenderStatus(Version? Version, bool? Running, string Detail, DateTime? Updated = null, Version? Engine = null);
 public sealed record TransferProgress(long Bytes, long? Total, string Message)
 {
     public double Percent => Total > 0 ? Math.Clamp(Bytes * 100d / Total.Value, 0, 100) : 0;
@@ -96,11 +96,18 @@ public static class UpdatePolicy
     /// <summary>The small package is enough only on top of a saved full one with the same base and engine.</summary>
     public static bool NeedsFull(Payload? full, RemotePayload remote) =>
         full is null || remote.Version is null || remote.Engine is null || !SameBase(full.Version, remote.Version) || full.Engine != remote.Engine.ToString();
-    /// <summary>What to run, in order: the small package alone when the computer already has its base.</summary>
-    public static IReadOnlyList<Payload> InstallPlan(Version computer, Payload full, Payload? delta)
+    /// <summary>
+    /// What to run, in order: the small package alone when the computer already has its base and engine.
+    /// An older engine, when the computer reports it, goes straight to the full package so a failed first try costs no second prompt.
+    /// </summary>
+    public static IReadOnlyList<Payload> InstallPlan(Version computer, Payload full, Payload? delta, Version? computerEngine = null)
     {
         if (delta is null) return [full];
-        if (SameBase(computer, delta.Version)) return [delta];
+        if (SameBase(computer, delta.Version))
+        {
+            var needed = Version.TryParse(full.Engine, out var engine) ? engine : null;
+            return computerEngine is not null && needed is not null && computerEngine < needed && full.Version > computer ? [full, delta] : [delta];
+        }
         return full.Version > computer ? [full, delta] : [full];
     }
     public static bool ReachedTarget(Version? installed, Version target) => installed is not null && installed >= target;

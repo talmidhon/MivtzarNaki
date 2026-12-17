@@ -203,7 +203,7 @@ public sealed class UpdateSession : IDisposable
     {
         await ReadLocalAsync(token);
         if (!CanInstall) throw new InvalidOperationException(Computer.Detail.Length > 0 ? Computer.Detail : "אין קובץ חדש יותר שניתן להתקין במחשב זה.");
-        var plan = UpdatePolicy.InstallPlan(Computer.Version!, _full!, _delta);
+        var plan = UpdatePolicy.InstallPlan(Computer.Version!, _full!, _delta, Computer.Engine);
         try { await RunPlanAsync(plan, elevated, token); }
         catch (InvalidOperationException ex) when (_delta is not null && plan.Count == 1 && plan[0] == _delta && _full!.Version > Computer.Version)
         {

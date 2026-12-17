@@ -31,6 +31,28 @@ public sealed class DeltaTests
     }
 
     [Fact]
+    public void OlderEngineGoesStraightToTheFullPackage()
+    {
+        var full = Package("full", "1.5.10.0"); var delta = Package("delta", "1.5.20.0");
+        var onBase = new Version(1, 5, 1, 0);
+        Assert.Equal([full, delta], UpdatePolicy.InstallPlan(onBase, full, delta, new Version(1, 1, 0, 9)));
+        Assert.Equal([delta], UpdatePolicy.InstallPlan(onBase, full, delta, new Version(1, 1, 1, 1)));
+        Assert.Equal([delta], UpdatePolicy.InstallPlan(onBase, full, delta, new Version(1, 2, 0, 0)));
+        // Unknown engine, a package saved without one, or a full package that is not newer than the computer: as before.
+        Assert.Equal([delta], UpdatePolicy.InstallPlan(onBase, full, delta, null));
+        Assert.Equal([delta], UpdatePolicy.InstallPlan(onBase, full with { Engine = null }, delta, new Version(1, 1, 0, 9)));
+        Assert.Equal([delta], UpdatePolicy.InstallPlan(new(1, 5, 15, 0), full, delta, new Version(1, 1, 0, 9)));
+    }
+
+    [Theory]
+    [InlineData(System.ServiceProcess.ServiceControllerStatus.Running, true)]
+    [InlineData(System.ServiceProcess.ServiceControllerStatus.Stopped, false)]
+    [InlineData(System.ServiceProcess.ServiceControllerStatus.StartPending, null)]
+    [InlineData(System.ServiceProcess.ServiceControllerStatus.StopPending, null)]
+    public void ServiceComingUpOrGoingDownIsNeitherRunningNorStopped(System.ServiceProcess.ServiceControllerStatus status, bool? running) =>
+        Assert.Equal(running, MivtzarNaki.Windows.DefenderSystem.ServiceRunning(status));
+
+    [Fact]
     public void ReadsEngineFromMicrosoftPage() => Assert.Equal(new Version(1, 1, 26110, 6),
         MicrosoftCatalog.ParseEngine("<h2>Latest security intelligence update</h2> Version: <span>1.465.81.0</span> Engine Version: <span>1.1.26110.6</span>"));
 }
