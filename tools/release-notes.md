@@ -7,9 +7,5 @@
 
 אם Windows מזהיר (הקובץ לא חתום): "מידע נוסף" ← "הפעל בכל זאת".
 
-<details><summary>אימות הקובץ (למתקדמים)</summary>
-
-SHA-256: `{SHA256}`
-
-</details>
+הקובץ נבנה אוטומטית ב-GitHub מהקוד הפתוח שבמאגר: [אימות](https://github.com/talmidhon/MivtzarNaki/attestations)
 </div>

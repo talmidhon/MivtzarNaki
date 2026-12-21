@@ -48,8 +48,7 @@ jobs:
           if ($manifest.Version -ne $env:RELEASE_TAG.Substring(1)) { throw 'Tag/version mismatch' }
           gh release view $env:RELEASE_TAG --repo $env:RELEASE_REPO
           if ($LASTEXITCODE -eq 0) { Write-Output 'Existing release preserved'; exit 0 }
-          $hash = (Get-FileHash artifacts/MivtzarNaki.exe -Algorithm SHA256).Hash
-          (Get-Content tools/release-notes.md -Raw -Encoding utf8).Replace('{SHA256}', $hash) | Set-Content artifacts/notes.md -Encoding utf8
+          Copy-Item tools/release-notes.md artifacts/notes.md
           $title = "מבצר נקי $env:RELEASE_TAG"
           $extra = @()
           # 0.x releases are beta: marked pre-release, so they never reach the update feed.
