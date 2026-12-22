@@ -1,11 +1,11 @@
-name: Update version.json on Stable Release Publish
+name: Update version.json on Release Publish
 on:
   release:
     types: [published]
   workflow_dispatch:
     inputs:
       tag:
-        description: Published stable tag
+        description: Published tag (v1.2.3, or v1.2.3.4 for a trial version)
         required: true
 permissions:
   contents: write
@@ -14,7 +14,6 @@ concurrency:
   cancel-in-progress: false
 jobs:
   update-version:
-    if: github.event_name == 'workflow_dispatch' || !github.event.release.prerelease
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -22,17 +21,17 @@ jobs:
           ref: main
           fetch-depth: 0
       - name: Verify live assets and update metadata
-        shell: powershell
+        shell: pwsh
         env:
           GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ github.event.release.tag_name || inputs.tag }}
         run: ./tools/PublishFeed.ps1 -Tag $env:RELEASE_TAG
       - name: Commit verified metadata
-        shell: powershell
+        shell: pwsh
         run: |
           git config user.name 'github-actions[bot]'
           git config user.email 'github-actions[bot]@users.noreply.github.com'
-          git add version.json
+          git add 'version*.json'
           git diff --staged --quiet
           if ($LASTEXITCODE -eq 0) { exit 0 }
           git commit -m 'Update verified stable feed [skip ci]'

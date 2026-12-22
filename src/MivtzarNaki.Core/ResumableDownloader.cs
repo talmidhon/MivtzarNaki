@@ -17,7 +17,7 @@ public sealed class ResumableDownloader(HttpClient http, TimeSpan? retryDelay = 
         try { return await DownloadInternalAsync(remote, directory, progress, token); }
         catch (RangeRejectedException)
         {
-            progress.Report(new(0, remote.Size, "השרת אינו מאפשר המשך; מתחיל הורדה מלאה."));
+            progress.Report(new(0, remote.Size, Say("download.restart")));
             return await DownloadInternalAsync(remote with { Ranges = false }, directory, progress, token);
         }
     }
@@ -40,7 +40,7 @@ public sealed class ResumableDownloader(HttpClient http, TimeSpan? retryDelay = 
             var candidate = Path.Combine(directory, "candidate.exe");
             var reclaim = File.Exists(candidate) ? new FileInfo(candidate).Length : 0;
             if (new DriveInfo(Path.GetPathRoot(Path.GetFullPath(directory))!).AvailableFreeSpace + reclaim < remote.Size * 2 - retained + 1024 * 1024)
-                throw new IOException("אין מספיק מקום. פנה מקום ונסה שוב.");
+                throw new IOException(Say("download.space"));
         }
         var completed = new long[count];
         using var siblings = CancellationTokenSource.CreateLinkedTokenSource(token);
@@ -55,7 +55,7 @@ public sealed class ResumableDownloader(HttpClient http, TimeSpan? retryDelay = 
                     Interlocked.Exchange(ref completed[index], bytes);
                     long total = 0;
                     for (var i = 0; i < completed.Length; i++) total += Interlocked.Read(ref completed[i]);
-                    progress.Report(new(total, remote.Size, "מוריד עדכון…"));
+                    progress.Report(new(total, remote.Size, Say("download.progress")));
                 }, siblings.Token);
             }
             catch { siblings.Cancel(); throw; }
@@ -78,7 +78,7 @@ public sealed class ResumableDownloader(HttpClient http, TimeSpan? retryDelay = 
                 await input.CopyToAsync(output, token);
             }
             await output.FlushAsync(token);
-            if (remote.Size is not null && output.Length != remote.Size) throw new InvalidDataException("ההורדה נכשלה. נסה שוב.");
+            if (remote.Size is not null && output.Length != remote.Size) throw new InvalidDataException(Say("download.failed"));
         }
         return outputPath;
     }
@@ -105,20 +105,20 @@ public sealed class ResumableDownloader(HttpClient http, TimeSpan? retryDelay = 
                 deadline.CancelAfter(TimeSpan.FromSeconds(90));
                 using var response = await http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, deadline.Token);
                 MicrosoftCatalog.EnsureMicrosoft(response.RequestMessage?.RequestUri ?? remote.Uri);
-                MetadataRetry.EnsureNotBlocked(response);
+                Net.EnsureNotBlocked(response);
                 response.EnsureSuccessStatusCode();
-                MetadataRetry.EnsureFile(response);
+                Net.EnsureNotWebPage(response);
                 if (remote.Resumable)
                 {
                     var range = response.Content.Headers.ContentRange;
                     if (response.StatusCode != HttpStatusCode.PartialContent) throw new RangeRejectedException();
                     if (range?.From != start + offset || range.To != end || range.Length != remote.Size)
-                        throw new InvalidDataException("ההורדה נכשלה. נסה שוב.");
+                        throw new InvalidDataException(Say("download.failed"));
                 }
                 if (remote.ETag is not null && response.Headers.ETag is not null && response.Headers.ETag.ToString() != remote.ETag)
-                    throw new InvalidDataException("העדכון השתנה. רענן ונסה שוב.");
+                    throw new InvalidDataException(Say("download.changed"));
                 if (remote.ETag is null && remote.Modified is not null && response.Content.Headers.LastModified is not null && response.Content.Headers.LastModified != remote.Modified)
-                    throw new InvalidDataException("העדכון השתנה. רענן ונסה שוב.");
+                    throw new InvalidDataException(Say("download.changed"));
                 await using var input = await response.Content.ReadAsStreamAsync(deadline.Token);
                 await using var output = new FileStream(path, offset > 0 ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.Read, 128 * 1024, true);
                 var buffer = new byte[128 * 1024];
@@ -129,14 +129,14 @@ public sealed class ResumableDownloader(HttpClient http, TimeSpan? retryDelay = 
                     var read = await input.ReadAsync(buffer, deadline.Token);
                     if (read == 0) break;
                     // Only the very start of the file says what it is; a later part may begin with any byte.
-                    if (start == 0 && written == 0 && MetadataRetry.LooksLikeWebPage(buffer.AsSpan(0, read))) throw new WebPageInsteadOfFileException();
-                    if (expected is not null && written + read > expected) throw new InvalidDataException("ההורדה נכשלה. נסה שוב.");
+                    if (start == 0 && written == 0 && Net.LooksLikeWebPage(buffer.AsSpan(0, read))) throw new WebPageInsteadOfFileException();
+                    if (expected is not null && written + read > expected) throw new InvalidDataException(Say("download.failed"));
                     await output.WriteAsync(buffer.AsMemory(0, read), token);
                     written += read;
                     report(written);
                 }
                 await output.FlushAsync(token);
-                if (expected is not null && written != expected) throw new IOException("ההורדה נכשלה. נסה שוב.");
+                if (expected is not null && written != expected) throw new IOException(Say("download.failed"));
                 return;
             }
             catch (Exception ex) when (!token.IsCancellationRequested && attempt < 2 && ex is not RangeRejectedException && ex is not InvalidDataException && ex is not BlockedByFilterException && ex is IOException or HttpRequestException or OperationCanceledException)

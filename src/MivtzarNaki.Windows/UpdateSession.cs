@@ -20,18 +20,18 @@ public sealed class UpdateSession : IDisposable
     public string? LocalError { get; private set; }
     public RemotePayload? LastRemote { get; private set; }
     public DateTimeOffset? LastCheck { get; private set; }
-    public string AppMessage { get; private set; } = "בודק עדכון למבצר נקי…";
+    public string AppMessage { get; private set; } = Say("app.checking");
     public PortableEnvironment Environment { get; }
-    public ActivityLog Log { get; }
+    public LogFile Log { get; }
     public AppSettings Settings { get; set; }
-    public DefenderStatus Computer { get; private set; } = new(null, null, "בודק…");
+    public DefenderStatus Computer { get; private set; } = new(null, null, Say("checking"));
     public Payload? Local { get; private set; }
     public RemotePayload? Remote { get; private set; }
     public AppRelease? NewApp { get; private set; }
-    private Uri? _appFeed;
-    public string NetworkMessage { get; private set; } = "בודק חיבור…";
+    private readonly UpdateService _updates;
+    private readonly PortableUpdate _replacement;
+    public string NetworkMessage { get; private set; } = Say("network.checking");
     public static Version AppVersion => AppIdentity.Version;
-    public string EffectiveUpdateFeed => string.IsNullOrWhiteSpace(Settings.UpdateFeed) ? Distribution.UpdateFeed : Settings.UpdateFeed;
     public bool CanDownload => Remote is not null && UpdatePolicy.NeedsDownload(Local, Remote);
     public bool CanInstall => UpdatePolicy.CanInstall(Local, Computer);
     /// <summary>What pressing download will cost; once up to date, what is saved.</summary>
@@ -39,11 +39,14 @@ public sealed class UpdateSession : IDisposable
 
     public UpdateSession(HttpClient? http = null, string? root = null, IPayloadVerifier? verifier = null, IDefenderOperations? defender = null)
     {
-        _http = http ?? new HttpClient { Timeout = Timeout.InfiniteTimeSpan };
         _verifier = verifier ?? new MicrosoftSignatureVerifier();
         Environment = new(root);
-        Log = new(Environment);
+        Log = new(Path.Combine(Environment.Data, "diagnostic.log"), AppIdentity.App, Environment.Root);
         Settings = Environment.LoadSettings();
+        _http = http ?? new HttpClient(new NetTrace(Log, new HttpClientHandler())) { Timeout = Timeout.InfiniteTimeSpan };
+        _updates = new(_http, AppIdentity.App, Log.Write);
+        _replacement = new(AppIdentity.App, Log.Write);
+        ApplySettings();
         _http.DefaultRequestHeaders.UserAgent.ParseAdd($"MivtzarNaki/{AppVersion}");
         _catalog = new(_http);
         _downloader = new(_http);
@@ -67,7 +70,7 @@ public sealed class UpdateSession : IDisposable
         _full = _delta = Local = null;
         LocalError = null;
         try { _full = await _store.ReadAsync(token); }
-        catch (Exception ex) when (ex is not OperationCanceledException) { LocalError = "העדכון השמור פגום."; Log.Write(LocalError, ex); }
+        catch (Exception ex) when (ex is not OperationCanceledException) { LocalError = Say("saved.damaged"); Log.Write(LocalError, ex); }
         if (_full is not null)
             try { _delta = await _deltaStore.ReadAsync(token); }
             // The full package still works without it; the next download replaces it.
@@ -91,14 +94,15 @@ public sealed class UpdateSession : IDisposable
         if (!await _networkGate.WaitAsync(0, token)) return;
         try
         {
+        ApplySettings();
         Remote = null;
         _remoteDelta = null;
         if (!NetworkAvailable())
         {
             // No adapter is up: nothing to try, and nothing to repeat in the log.
             NewApp = null;
-            AppMessage = "לא ניתן לבדוק עדכון למבצר נקי";
-            NetworkMessage = "אין חיבור לאינטרנט.";
+            AppMessage = Say("app.checkFailed");
+            NetworkMessage = Say("network.none");
             if (!_offlineLogged) { Log.Write("אין חיבור לרשת; לא נבדק מול Microsoft."); _offlineLogged = true; }
             return;
         }
@@ -110,16 +114,16 @@ public sealed class UpdateSession : IDisposable
             _remoteDelta = await CheckDeltaAsync(token);
             LastRemote = Remote;
             LastCheck = DateTimeOffset.Now;
-            NetworkMessage = "הבדיקה האחרונה: " + DateTime.Now.ToString("HH:mm");
+            NetworkMessage = Say("network.last", ("time", DateTime.Now.ToString("HH:mm")));
             Log.Write(Remote.Version is null ? "שרת ההורדה זמין; מספר הגרסה לא זוהה." : $"גרסה ב־Microsoft: {Remote.Version}");
         }
         catch (Exception ex) when (!token.IsCancellationRequested)
         {
             NetworkMessage = ex switch
             {
-                BlockedByFilterException => "הסינון חוסם את הגישה ל־Microsoft. אפשר להשתמש בעדכון המקומי.",
-                WebPageInsteadOfFileException => "התקבל דף אינטרנט במקום הקובץ מ־Microsoft. אפשר להשתמש בעדכון המקומי.",
-                _ => "לא ניתן לבדוק עדכניות מול Microsoft. אפשר להשתמש בעדכון המקומי."
+                BlockedByFilterException => Say("network.blocked"),
+                WebPageInsteadOfFileException => Say("network.page"),
+                _ => Say("network.failed")
             };
             Log.Write(NetworkMessage, ex);
         }
@@ -128,61 +132,21 @@ public sealed class UpdateSession : IDisposable
         }
         finally { _networkGate.Release(); }
     }
-    // A feed the user set is used alone; the built-in one has a backup.
-    private IEnumerable<Uri> UpdateFeeds()
-    {
-        if (Uri.TryCreate(EffectiveUpdateFeed, UriKind.Absolute, out var feed)) yield return feed;
-        if (EffectiveUpdateFeed == Distribution.UpdateFeed) yield return new Uri(Distribution.BackupFeed);
-    }
     private async Task CheckAppAsync(CancellationToken token)
     {
         NewApp = null;
-        AppMessage = "לא ניתן לבדוק עדכון למבצר נקי";
-        foreach (var feed in UpdateFeeds())
-        {
-            try
-            {
-                NewApp = await new AppUpdates(_http, feed).CheckAsync(AppVersion, token);
-                _appFeed = feed;
-                AppMessage = NewApp is null ? "מבצר נקי מעודכן לפי מקור ההפצה" : "זמין עדכון למבצר נקי";
-                return;
-            }
-            catch (Exception ex) when (!token.IsCancellationRequested) { Log.Write($"{AppMessage} ({feed.Host})", ex); }
-        }
-    }
-    // The other source is tried when the file cannot be fetched, and only for the very same file.
-    private async Task<string> StageAppAsync(AppRelease release, IProgress<TransferProgress> progress, CancellationToken token)
-    {
-        var directory = Path.Combine(Environment.Root, ".updates");
-        try { return await new AppUpdates(_http, _appFeed!).StageAsync(release, directory, progress, token); }
-        catch (Exception failure) when (!token.IsCancellationRequested)
-        {
-            foreach (var feed in UpdateFeeds().Where(f => f != _appFeed))
-            {
-                try
-                {
-                    var updates = new AppUpdates(_http, feed);
-                    var other = await updates.CheckAsync(AppVersion, token);
-                    if (other is not null && other.Sha256.Equals(release.Sha256, StringComparison.OrdinalIgnoreCase))
-                    {
-                        Log.Write($"הורדת עדכון מבצר נקי נכשלה, מנסה מ־{feed.Host}", failure);
-                        return await updates.StageAsync(other, directory, progress, token);
-                    }
-                }
-                catch (Exception ex) when (!token.IsCancellationRequested) { Log.Write($"גם הגיבוי נכשל ({feed.Host})", ex); }
-            }
-            throw;
-        }
+        NewApp = await _updates.CheckAsync(token);
+        AppMessage = _updates.Failed ? Say("app.checkFailed") : NewApp is null ? Say("app.current") : Say("app.available");
     }
     public async Task PrepareAsync(IProgress<TransferProgress> progress, CancellationToken token)
     {
         Remote = await _catalog.CheckAsync(token);
-        if (Remote.Version is null) throw new InvalidOperationException("גרסת העדכון בשרת אינה ידועה. לא ניתן לקבוע שנדרשת הורדה.");
+        if (Remote.Version is null) throw new InvalidOperationException(Say("download.unknown"));
         if (!CanDownload) { Log.Write("הקובץ על ה־USB כבר מעודכן מול Microsoft."); return; }
         _remoteDelta = await CheckDeltaAsync(token);
         var target = _remoteDelta ?? Remote;
         var candidate = await _downloader.DownloadAsync(target, Environment.Payloads, progress, token);
-        progress.Report(new(0, null, "מאמת חתימה וגרסת קובץ…"));
+        progress.Report(new(0, null, Say("download.verify")));
         try
         {
             if (_remoteDelta is null) _full = await _store.CommitAsync(candidate, Remote.Version, token, Remote.Engine);
@@ -202,7 +166,7 @@ public sealed class UpdateSession : IDisposable
     public async Task InstallAsync(bool elevated, CancellationToken token)
     {
         await ReadLocalAsync(token);
-        if (!CanInstall) throw new InvalidOperationException(Computer.Detail.Length > 0 ? Computer.Detail : "אין קובץ חדש יותר שניתן להתקין במחשב זה.");
+        if (!CanInstall) throw new InvalidOperationException(Computer.Detail.Length > 0 ? Computer.Detail : Say("install.nothing"));
         var plan = UpdatePolicy.InstallPlan(Computer.Version!, _full!, _delta, Computer.Engine);
         try { await RunPlanAsync(plan, elevated, token); }
         catch (InvalidOperationException ex) when (_delta is not null && plan.Count == 1 && plan[0] == _delta && _full!.Version > Computer.Version)
@@ -211,7 +175,7 @@ public sealed class UpdateSession : IDisposable
             await RunPlanAsync([_full, _delta], elevated, token);
         }
         Computer = await Task.Run(_defender.ReadStatus);
-        if (!UpdatePolicy.ReachedTarget(Computer.Version, Local!.Version)) throw new InvalidOperationException("Defender לא הגיע לגרסת היעד. ההתקנה לא אומתה.");
+        if (!UpdatePolicy.ReachedTarget(Computer.Version, Local!.Version)) throw new InvalidOperationException(Say("install.notReached"));
         Log.Write($"ההתקנה אומתה. גרסת המחשב: {Computer.Version}");
     }
     private async Task RunPlanAsync(IReadOnlyList<Payload> plan, bool elevated, CancellationToken token)
@@ -221,31 +185,42 @@ public sealed class UpdateSession : IDisposable
     }
     public async Task StartDefenderAsync()
     {
-        if (Computer.Running != false || Local is null || Computer.Version is null || Local.Version <= Computer.Version) throw new InvalidOperationException("לא זוהתה בעיית שירות החוסמת עדכון.");
+        if (Computer.Running != false || Local is null || Computer.Version is null || Local.Version <= Computer.Version) throw new InvalidOperationException(Say("defender.noProblem"));
         await _defender.StartServiceAsync();
         Computer = await Task.Run(_defender.ReadStatus);
         Log.Write("בקשת הפעלת שירות Defender הסתיימה. מצב ההגנה נבדק מחדש.");
     }
-    public async Task UpdateAppAsync(IProgress<TransferProgress> progress, CancellationToken token)
+    /// <summary>Downloads, verifies and hands over to the helper. The program must exit right after.</summary>
+    public Task UpdateAppAsync(IProgress<double>? progress, CancellationToken token) =>
+        NewApp is null ? throw new KitException("kit.update.none") : _replacement.UpdateAsync(_updates, Environment.Root, progress, token);
+    /// <summary>The window is up: confirms a new version to the helper and cleans leftovers. True when the last update was not completed.</summary>
+    public Task<bool> OpenedAsync(string[] command, CancellationToken token) => _replacement.OpenedAsync(command, Environment.Root, token);
+    /// <summary>Saves a choice from the menu and puts it to work at once.</summary>
+    public void Change(AppSettings settings)
     {
-        if (NewApp is null || Version.Parse(NewApp.Version.TrimStart('v')) <= AppVersion || _appFeed is null) throw new InvalidOperationException("אין עדכון תוכנה זמין.");
-        var path = await StageAppAsync(NewApp, progress, token);
-        var staging = Path.Combine(Environment.Root, ".updates", "verified-" + Guid.NewGuid().ToString("N"));
-        try
-        {
-            await FolderPackage.ExtractAsync(path, staging, NewApp.Sha256, token);
-            var manifest = await FolderPackage.ValidateAsync(staging, token);
-            if (Version.Parse(manifest.Version) != Version.Parse(NewApp.Version.TrimStart('v'))) throw new InvalidDataException("גרסת החבילה אינה תואמת למידע ההפצה.");
-            token.ThrowIfCancellationRequested();
-            PortableAppUpdate.StartReplacement(path, NewApp.Sha256);
-        }
-        finally
-        {
-            // This disposable validation copy is never used for replacement or rollback.
-            try { if (Directory.Exists(staging)) { FolderPackage.RejectLinks(staging); Directory.Delete(staging, true); } }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { Log.Write("ניקוי עותק אימות עדכון התוכנה נכשל.", ex); }
-        }
+        Settings = settings;
+        ApplySettings();
+        Environment.SaveSettings(settings);
     }
-    public void SaveSettings() => Environment.SaveSettings(Settings);
+    /// <summary>Also called on every check, so debug mode ends on time in a window that stays open.</summary>
+    public void ApplySettings()
+    {
+        _updates.Beta = Settings.Beta;
+        Log.Detailed = DebugMode.IsOn(Settings.DebugUntil, DateTimeOffset.Now);
+    }
+    /// <summary>One file about the state and the logs. Nothing is sent; the user sends it.</summary>
+    public string CreateReport(params (string Name, object? Value)[] window)
+    {
+        var updates = Path.Combine(Environment.Root, ".updates");
+        return FaultReport.Create(Environment.Data, AppIdentity.App, Log,
+        [
+            ("Defender", $"{Computer.Version} engine {Computer.Engine}, running {Computer.Running}, {Computer.Detail}"),
+            ("Saved", _full is null ? LocalError : $"full {_full.Version} engine {_full.Engine}, delta {_delta?.Version}"),
+            ("Microsoft", $"{Remote?.Version} (last {LastRemote?.Version} at {LastCheck:yyyy-MM-dd HH:mm})"),
+            ("Network", NetworkMessage), ("Update", $"{AppMessage} {NewApp?.Version}"),
+            ("Settings", $"auto {Settings.AutoUpdate}, beta {Settings.Beta}, debug until {Settings.DebugUntil:yyyy-MM-dd}, tried {Settings.AutoTried}"),
+            ("Data beside the program", !Environment.UsingLocalFallback), .. window
+        ], Path.Combine(updates, "update-error.previous.log"), Path.Combine(updates, "update-error.log"));
+    }
     public void Dispose() => _http.Dispose();
 }

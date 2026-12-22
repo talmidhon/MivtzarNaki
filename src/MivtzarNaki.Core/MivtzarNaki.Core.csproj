@@ -1,3 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><TargetFramework>net10.0</TargetFramework></PropertyGroup>
+  <ItemGroup>
+    <Using Include="Talmidhon.Kit" />
+    <Using Include="Talmidhon.Kit.Texts" Static="true" />
+  </ItemGroup>
+  <Import Project="Kit/Kit.props" />
 </Project>

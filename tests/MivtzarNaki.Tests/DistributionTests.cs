@@ -6,25 +6,22 @@ using Xunit;
 
 namespace MivtzarNaki.Tests;
 
+/// <summary>How the program uses the shared kit. The kit's own rules are tested in the kit.</summary>
 public sealed class DistributionTests : IDisposable
 {
     private readonly string root = Path.Combine(Path.GetTempPath(), "live-feed-fixture-" + Guid.NewGuid().ToString("N"));
     public DistributionTests() => Directory.CreateDirectory(root);
     public void Dispose() => Directory.Delete(root, true);
-    private static AppRelease Release => new("0.1.1", "https://github.com/" + Distribution.Repository + "/releases/download/v0.1.1/MivtzarNaki.exe", new string('A', 64), "fixture");
-    private static HttpResponseMessage Metadata(HttpRequestMessage request) => new(HttpStatusCode.OK) { RequestMessage = request, Content = new StringContent(JsonSerializer.Serialize(Release, JsonModels.Default.AppRelease)) };
+    private static string Feed(string version) => $$"""{"latest_version":"{{version}}","download_url":"https://github.com/talmidhon/MivtzarNaki/releases/download/v{{version}}/MivtzarNaki.exe","sha256":"{{new string('A', 64)}}","message":""}""";
+    private static HttpResponseMessage Answer(HttpRequestMessage r, string? text) => new(text is null ? HttpStatusCode.NotFound : HttpStatusCode.OK) { RequestMessage = r, Content = new StringContent(text ?? "") };
+    private UpdateSession Session(Func<string, string?> web) => new(new HttpClient(new Handler(r => Answer(r, web(r.RequestUri!.AbsoluteUri)))), root);
 
-    [Theory]
-    [InlineData("0.1.0", true)]
-    [InlineData("0.1.1", false)]
-    [InlineData("0.2.0", false)]
-    public async Task RealFeedSchemaOnlyOffersNewerVersion(string current, bool available)
+    [Fact]
+    public void AddressesInstalledCopiesDependOnDoNotChange()
     {
-        var downloads = 0;
-        using var http = new HttpClient(new Handler((r, _) => { Assert.Equal(Distribution.UpdateFeed, r.RequestUri!.AbsoluteUri); if (r.RequestUri.Host == "github.com") downloads++; return Task.FromResult(Metadata(r)); }));
-        var result = await new AppUpdates(http, new(Distribution.UpdateFeed)).CheckAsync(Version.Parse(current), default);
-        Assert.Equal(available, result is not null);
-        Assert.Equal(0, downloads);
+        Assert.Equal("https://raw.githubusercontent.com/talmidhon/MivtzarNaki/main/version.json", AppIdentity.App.GitHubFeed);
+        Assert.Equal("https://gitlab.com/talmidhon/MivtzarNaki/-/raw/main/version.gitlab.json", AppIdentity.App.GitLabFeed);
+        Assert.Equal("MivtzarNaki.next.exe", new FolderPackage(AppIdentity.App).Candidate);
     }
 
     [Theory]
@@ -33,7 +30,7 @@ public sealed class DistributionTests : IDisposable
     public async Task MissingFeedOrUnavailableGithubDoesNotClaimCurrent(HttpStatusCode code, int attempts)
     {
         var calls = 0;
-        using var http = new HttpClient(new Handler((r, _) => { Interlocked.Increment(ref calls); return Task.FromResult(new HttpResponseMessage(code) { RequestMessage = r }); }));
+        using var http = new HttpClient(new Handler(r => { Interlocked.Increment(ref calls); return new(code) { RequestMessage = r }; }));
         using var session = new UpdateSession(http, root);
         await session.CheckNetworkAsync(default);
         Assert.Null(session.NewApp);
@@ -41,76 +38,77 @@ public sealed class DistributionTests : IDisposable
         // Microsoft, GitHub and the GitLab backup each fail with bounded attempts.
         Assert.Equal(attempts * 3, calls);
         Assert.Empty(Directory.GetDirectories(root, ".updates"));
-        await Assert.ThrowsAsync<InvalidOperationException>(() => session.UpdateAppAsync(new Progress<TransferProgress>(), default));
+        await Assert.ThrowsAsync<KitException>(() => session.UpdateAppAsync(null, default));
     }
 
     [Fact]
-    public async Task SessionUsesDefaultForLegacyEmptySettingsAndPreservesUserSettings()
+    public async Task SettingsOfTheOldVersionAreKeptAndNewChoicesStartOff()
     {
-        new PortableEnvironment(root).SaveSettings(new AppSettings("Dark", ""));
-        var downloads = 0;
-        using var http = new HttpClient(new Handler((r, _) =>
-        {
-            if (r.RequestUri!.Host == "github.com") downloads++;
-            return Task.FromResult(r.RequestUri.Host == "raw.githubusercontent.com" ? Metadata(r) : new HttpResponseMessage(HttpStatusCode.NotFound) { RequestMessage = r });
-        }));
-        using var session = new UpdateSession(http, root);
-        Assert.Equal(Distribution.UpdateFeed, session.EffectiveUpdateFeed);
+        Directory.CreateDirectory(Path.Combine(root, "Data"));
+        File.WriteAllText(Path.Combine(root, "Data", "settings.json"), """{"Theme":"Dark","UpdateFeed":"https://raw.githubusercontent.com/someone/else/main/version.json"}""");
+        var asked = new List<string>();
+        using var session = Session(url => { lock (asked) asked.Add(url); return url == AppIdentity.App.GitHubFeed ? Feed("0.0.1") : null; });
+        Assert.Equal(new AppSettings("Dark"), session.Settings);
         await session.CheckNetworkAsync(default);
         Assert.Null(session.NewApp);
         Assert.Contains("מעודכן", session.AppMessage);
-        Assert.Equal(0, downloads);
-        Assert.Equal("Dark", session.Settings.Theme);
-        Assert.Equal("", new PortableEnvironment(root).LoadSettings().UpdateFeed);
-        session.Settings = session.Settings with { UpdateFeed = "https://raw.githubusercontent.com/talmidhon/custom/main/version.json" };
-        Assert.Contains("/custom/", session.EffectiveUpdateFeed);
-    }
-
-    [Theory]
-    [InlineData("not json")]
-    [InlineData("{}")]
-    [InlineData("{\"latest_version\":\"0.1.1\"}")]
-    public async Task MalformedMetadataIsNotRetried(string body)
-    {
-        var calls = 0;
-        using var http = new HttpClient(new Handler((r, _) => { calls++; return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { RequestMessage = r, Content = new StringContent(body) }); }));
-        await Assert.ThrowsAnyAsync<Exception>(() => new AppUpdates(http, new(Distribution.UpdateFeed)).CheckAsync(new(0, 1, 0), default));
-        Assert.Equal(1, calls);
+        // An update never comes from an address written in a file on the USB, and a trial version only for those who joined.
+        Assert.DoesNotContain(asked, url => url.Contains("someone") || url == AppIdentity.App.BetaFeed);
     }
 
     [Fact]
-    public void MetadataCannotPointToWrongTagOrMissingAsset()
+    public async Task JoiningOffersTheTrialVersionAndLeavingWithdrawsIt()
     {
-        using var http = new HttpClient();
-        var updates = new AppUpdates(http, new(Distribution.UpdateFeed));
-        Assert.Throws<InvalidDataException>(() => updates.Validate(Release with { DownloadUrl = Release.DownloadUrl.Replace("v0.1.1/", "v0.1.0/") }));
-        Assert.Throws<InvalidDataException>(() => updates.Validate(Release with { DownloadUrl = "" }));
-        Assert.Throws<InvalidDataException>(() => updates.Validate(Release with { Sha256 = "" }));
-    }
-
-    [Theory]
-    [InlineData(HttpStatusCode.NotFound)]
-    [InlineData(HttpStatusCode.OK)]
-    public async Task MissingAssetOrChecksumFailurePreservesExistingApp(HttpStatusCode code)
-    {
-        var app = Path.Combine(root, "App"); Directory.CreateDirectory(app);
-        var current = Path.Combine(app, "MivtzarNaki.exe"); await File.WriteAllTextAsync(current, "current");
-        using var http = new HttpClient(new Handler((r, _) => Task.FromResult(new HttpResponseMessage(code) { RequestMessage = r, Content = new ByteArrayContent([1, 2, 3]) })));
-        await Assert.ThrowsAnyAsync<Exception>(() => new AppUpdates(http, new(Distribution.UpdateFeed)).StageAsync(Release, Path.Combine(root, ".updates"), new Progress<TransferProgress>(), default));
-        Assert.Equal("current", await File.ReadAllTextAsync(current));
-        Assert.False(File.Exists(Path.Combine(root, ".updates", "MivtzarNaki.next.exe")));
+        using var session = Session(url => url == AppIdentity.App.GitHubFeed ? Feed("0.0.1") : url == AppIdentity.App.BetaFeed ? Feed("99.0.0.7") : null);
+        session.Change(session.Settings with { Beta = true });
+        await session.CheckNetworkAsync(default);
+        Assert.Equal("99.0.0.7", session.NewApp?.Version);
+        session.Change(session.Settings with { Beta = false });
+        await session.CheckNetworkAsync(default);
+        Assert.Null(session.NewApp);
     }
 
     [Fact]
-    public async Task MetadataTimeoutAndUserCancellationRemainBounded()
+    public void ChoicesAreSavedAndDebugModeEnds()
     {
-        using var http = new HttpClient(new Handler(async (_, token) => { await Task.Delay(Timeout.Infinite, token); throw new Exception("unreachable"); }));
-        using var cancel = new CancellationTokenSource(TimeSpan.FromMilliseconds(100));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new AppUpdates(http, new(Distribution.UpdateFeed)).CheckAsync(new(0, 1, 0), cancel.Token));
-        using var timeout = new HttpClient(new Handler((_, _) => throw new TaskCanceledException("network timeout")));
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => new AppUpdates(timeout, new(Distribution.UpdateFeed)).CheckAsync(new(0, 1, 0), default));
+        var chosen = new AppSettings("Dark", true, true, DebugMode.Until(DateTimeOffset.Now), "1.2.3");
+        using (var session = Session(_ => null)) { session.Change(chosen); Assert.True(session.Log.Detailed); }
+        using (var session = Session(_ => null))
+        {
+            Assert.Equal(chosen, session.Settings);
+            Assert.True(session.Log.Detailed);
+            session.Settings = chosen with { DebugUntil = DateTimeOffset.Now.AddMinutes(-1) };
+            session.ApplySettings();
+            Assert.False(session.Log.Detailed);
+        }
     }
 
-    private sealed class Handler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> send) : HttpMessageHandler
-    { protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) => send(request, token); }
+    [Fact]
+    public async Task ReportHoldsTheStateAndTheLogWithoutTheFolder()
+    {
+        using var session = Session(_ => null);
+        await session.CheckNetworkAsync(default);
+        session.Log.Write(root);
+        var path = session.CreateReport();
+        var text = File.ReadAllText(path);
+        Assert.Equal("MivtzarNaki-report.txt", Path.GetFileName(path));
+        Assert.Contains("Settings: auto False", text);
+        Assert.Contains("diagnostic.log", text);
+        Assert.Contains("<app>", text);
+        Assert.DoesNotContain(root, text, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public void EveryTextInTheCodeExists()
+    {
+        var source = Path.Combine(AppContext.BaseDirectory, "../../../../../src");
+        var used = Directory.EnumerateFiles(source, "*.*", SearchOption.AllDirectories).Where(f => f.EndsWith(".cs") || f.EndsWith(".xaml"))
+            .Where(f => !f.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar))
+            .SelectMany(f => System.Text.RegularExpressions.Regex.Matches(File.ReadAllText(f), @"(?:Say\(""|Word Key=)([\w.]+)")).Select(m => m.Groups[1].Value).Distinct().ToList();
+        Assert.True(used.Count > 80);
+        Assert.DoesNotContain(used, key => Texts.Say(key) == key);
+    }
+
+    private sealed class Handler(Func<HttpRequestMessage, HttpResponseMessage> send) : HttpMessageHandler
+    { protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token) => Task.FromResult(send(request)); }
 }

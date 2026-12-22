@@ -5,4 +5,8 @@
     <AssemblyName>MivtzarNaki</AssemblyName>
   </PropertyGroup>
   <ItemGroup><ProjectReference Include="../../src/MivtzarNaki.Windows/MivtzarNaki.Windows.csproj" /></ItemGroup>
+  <ItemGroup>
+    <Using Include="Talmidhon.Kit" />
+    <Using Include="Talmidhon.Kit.Texts" Static="true" />
+  </ItemGroup>
 </Project>

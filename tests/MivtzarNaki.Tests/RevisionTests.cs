@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.Net;
 using System.Text.Json;
 using MivtzarNaki.Core;
@@ -12,6 +12,7 @@ public sealed class RevisionTests : IDisposable
     private readonly string _root = Path.Combine(Path.GetTempPath(), "מבצר fixture " + Guid.NewGuid().ToString("N"));
     public RevisionTests() => Directory.CreateDirectory(_root);
     public void Dispose() => Directory.Delete(_root, true);
+    private static readonly FolderPackage Package = new(AppIdentity.App);
     private static Payload Usb => new("fixture", new(1, 2, 3, 4), 1, "");
     private static RemotePayload Server => new(MicrosoftCatalog.DownloadUri, new(1, 2, 3, 5), 1, null, null, false);
     [Theory]
@@ -44,10 +45,10 @@ public sealed class RevisionTests : IDisposable
     public async Task MetadataTransientThenSuccessAndExactlyThreeAttempts()
     {
         var calls = 0;
-        var result = await MetadataRetry.RunAsync<int>(_ => ++calls == 1 ? throw new HttpRequestException() : Task.FromResult(7), default, delay: TimeSpan.Zero);
+        var result = await Net.RetryAsync<int>(_ => ++calls == 1 ? throw new HttpRequestException() : Task.FromResult(7), default, delay: TimeSpan.Zero);
         Assert.Equal(7, result); Assert.Equal(2, calls);
         calls = 0;
-        await Assert.ThrowsAsync<HttpRequestException>(() => MetadataRetry.RunAsync<int>(_ => { calls++; throw new HttpRequestException(); }, default, delay: TimeSpan.Zero));
+        await Assert.ThrowsAsync<HttpRequestException>(() => Net.RetryAsync<int>(_ => { calls++; throw new HttpRequestException(); }, default, delay: TimeSpan.Zero));
         Assert.Equal(3, calls);
     }
     [Fact]
@@ -56,25 +57,25 @@ public sealed class RevisionTests : IDisposable
         foreach (var error in new Exception[] { new InvalidDataException(), new HttpRequestException("404", null, HttpStatusCode.NotFound), new HttpRequestException(HttpRequestError.SecureConnectionError) })
         {
             var calls = 0;
-            await Assert.ThrowsAnyAsync<Exception>(() => MetadataRetry.RunAsync<int>(_ => { calls++; throw error; }, default, delay: TimeSpan.Zero));
+            await Assert.ThrowsAnyAsync<Exception>(() => Net.RetryAsync<int>(_ => { calls++; throw error; }, default, delay: TimeSpan.Zero));
             Assert.Equal(1, calls);
         }
         using var cts = new CancellationTokenSource();
         var count = 0;
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => MetadataRetry.RunAsync<int>(token => { count++; cts.Cancel(); token.ThrowIfCancellationRequested(); return Task.FromResult(0); }, cts.Token));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Net.RetryAsync<int>(token => { count++; cts.Cancel(); token.ThrowIfCancellationRequested(); return Task.FromResult(0); }, cts.Token));
         Assert.Equal(1, count);
     }
     [Fact]
     public async Task MetadataBudgetBoundsHangingRequestsAndRetryAfter()
     {
         var watch = Stopwatch.StartNew(); var calls = 0;
-        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => MetadataRetry.RunAsync<int>(async token => { calls++; await Task.Delay(10000, token); return 0; }, default, TimeSpan.FromMilliseconds(160), TimeSpan.FromMilliseconds(70), TimeSpan.Zero));
+        await Assert.ThrowsAnyAsync<OperationCanceledException>(() => Net.RetryAsync<int>(async token => { calls++; await Task.Delay(10000, token); return 0; }, default, TimeSpan.FromMilliseconds(160), TimeSpan.FromMilliseconds(70), TimeSpan.Zero));
         Assert.InRange(calls, 2, 3); Assert.True(watch.Elapsed < TimeSpan.FromSeconds(2));
         calls = 0;
-        await Assert.ThrowsAsync<TemporaryServerException>(() => MetadataRetry.RunAsync<int>(_ => { calls++; throw new TemporaryServerException(TimeSpan.FromMinutes(2)); }, default, TimeSpan.FromMilliseconds(100)));
+        await Assert.ThrowsAsync<TemporaryServerException>(() => Net.RetryAsync<int>(_ => { calls++; throw new TemporaryServerException(TimeSpan.FromMinutes(2), HttpStatusCode.ServiceUnavailable); }, default, TimeSpan.FromMilliseconds(100)));
         Assert.Equal(1, calls);
         watch.Restart(); calls = 0;
-        await MetadataRetry.RunAsync<int>(_ => ++calls == 1 ? throw new TemporaryServerException(TimeSpan.FromMilliseconds(40)) : Task.FromResult(1), default);
+        await Net.RetryAsync<int>(_ => ++calls == 1 ? throw new TemporaryServerException(TimeSpan.FromMilliseconds(40), HttpStatusCode.ServiceUnavailable) : Task.FromResult(1), default);
         Assert.True(watch.Elapsed >= TimeSpan.FromMilliseconds(35));
     }
     [Fact]
@@ -145,7 +146,7 @@ public sealed class RevisionTests : IDisposable
         await MakeApp(staged, "new");
         Directory.CreateDirectory(Path.Combine(_root, "Data")); await File.WriteAllTextAsync(Path.Combine(_root, "Data", "settings.json"), "user");
         Directory.CreateDirectory(Path.Combine(_root, "OfflinePayloads")); await File.WriteAllTextAsync(Path.Combine(_root, "OfflinePayloads", "fixture"), "payload");
-        await FolderPackage.ReplaceAsync(_root, staged, _ => Task.CompletedTask, default);
+        await Package.ReplaceAsync(_root, staged, _ => Task.CompletedTask, default);
         Assert.Equal("new", await File.ReadAllTextAsync(Path.Combine(app, "MivtzarNaki.exe")));
         Assert.False(File.Exists(Path.Combine(app, "obsolete.dll")));
         Assert.Equal("user", await File.ReadAllTextAsync(Path.Combine(_root, "Data", "settings.json")));
@@ -157,10 +158,10 @@ public sealed class RevisionTests : IDisposable
     {
         var app = Path.Combine(_root, "App"); var staged = Path.Combine(_root, ".updates", "stage");
         await MakeApp(app, "old"); await MakeApp(staged, "new");
-        await Assert.ThrowsAsync<IOException>(() => FolderPackage.ReplaceAsync(_root, staged, _ => throw new IOException("launch"), default));
+        await Assert.ThrowsAsync<IOException>(() => Package.ReplaceAsync(_root, staged, _ => throw new IOException("launch"), default));
         Assert.Equal("old", await File.ReadAllTextAsync(Path.Combine(app, "MivtzarNaki.exe")));
         using (var locked = new FileStream(Path.Combine(app, "MivtzarNaki.dll"), FileMode.Open, FileAccess.Read, FileShare.Read))
-            await Assert.ThrowsAsync<IOException>(() => FolderPackage.ReplaceAsync(_root, staged, _ => Task.CompletedTask, default));
+            await Assert.ThrowsAsync<IOException>(() => Package.ReplaceAsync(_root, staged, _ => Task.CompletedTask, default));
         Assert.Equal("old", await File.ReadAllTextAsync(Path.Combine(app, "MivtzarNaki.exe")));
     }
     [Fact]
@@ -169,7 +170,7 @@ public sealed class RevisionTests : IDisposable
         var app = Path.Combine(_root, "App"); var staged = Path.Combine(_root, ".updates", "stage");
         await MakeApp(app, "old"); await MakeApp(staged, "new");
         using var locked = new FileStream(Path.Combine(app, "MivtzarNaki.dll"), FileMode.Open, FileAccess.Read, FileShare.Read);
-        var swap = FolderPackage.ReplaceAsync(_root, staged, _ => Task.CompletedTask, default, TimeSpan.FromSeconds(2));
+        var swap = Package.ReplaceAsync(_root, staged, _ => Task.CompletedTask, default, TimeSpan.FromSeconds(2));
         Assert.False(swap.IsCompleted);
         Assert.Empty(Directory.GetDirectories(Path.Combine(_root, ".updates"), "previous-*"));
         locked.Dispose();
@@ -183,10 +184,10 @@ public sealed class RevisionTests : IDisposable
         await MakeApp(app, "old"); await MakeApp(staged, "new");
         var file = Path.Combine(app, "MivtzarNaki.dll");
         using var locked = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read);
-        var error = await Assert.ThrowsAsync<IOException>(() => FolderPackage.ReplaceAsync(_root, staged, _ => Task.CompletedTask, default, TimeSpan.FromMilliseconds(250)));
+        var error = await Assert.ThrowsAsync<IOException>(() => Package.ReplaceAsync(_root, staged, _ => Task.CompletedTask, default, TimeSpan.FromMilliseconds(250)));
         Assert.Contains(file, error.Message);
         using var cancel = new CancellationTokenSource();
-        var swap = FolderPackage.ReplaceAsync(_root, staged, _ => Task.CompletedTask, cancel.Token, TimeSpan.FromSeconds(10));
+        var swap = Package.ReplaceAsync(_root, staged, _ => Task.CompletedTask, cancel.Token, TimeSpan.FromSeconds(10));
         cancel.Cancel();
         await Assert.ThrowsAnyAsync<OperationCanceledException>(() => swap);
         Assert.Equal("old", await File.ReadAllTextAsync(Path.Combine(app, "MivtzarNaki.exe")));
@@ -211,7 +212,7 @@ public sealed class RevisionTests : IDisposable
     {
         var package = Path.Combine(_root, "bad.exe");
         await File.WriteAllTextAsync(package, "not a package");
-        await Assert.ThrowsAsync<InvalidDataException>(() => FolderPackage.ExtractAsync(package, Path.Combine(_root, "stage"), new string('A', 64), default));
+        await Assert.ThrowsAsync<KitException>(() => Package.ExtractAsync(package, Path.Combine(_root, "stage"), new string('A', 64), default));
         Assert.False(Directory.Exists(Path.Combine(_root, "stage")));
     }
     [Fact]
@@ -222,11 +223,11 @@ public sealed class RevisionTests : IDisposable
         // Spaces and Hebrew, like a real USB folder.
         var updates = Path.Combine(_root, "תיקיית עדכון"); Directory.CreateDirectory(updates);
         var stage = Path.Combine(updates, "stage");
-        await FolderPackage.ExtractAsync(package, stage, await PayloadStore.HashAsync(package, default), default);
-        await FolderPackage.ValidateAsync(stage, default);
+        await Package.ExtractAsync(package, stage, await Hashing.HashAsync(package, default), default);
+        await Package.ValidateAsync(stage, default);
         Assert.False(Directory.Exists(stage + ".unpack"));
         File.Delete(Path.Combine(stage, "MivtzarNaki.dll"));
-        await Assert.ThrowsAnyAsync<IOException>(() => FolderPackage.ValidateAsync(stage, default));
+        await Assert.ThrowsAnyAsync<IOException>(() => Package.ValidateAsync(stage, default));
     }
     [Fact]
     public void CleanUpdatesRemovesOnlyUpdateLeftovers()
@@ -235,7 +236,7 @@ public sealed class RevisionTests : IDisposable
         Directory.CreateDirectory(Path.Combine(updates, "previous-1"));
         File.WriteAllText(Path.Combine(updates, "MivtzarNaki.next.exe"), "x");
         File.WriteAllText(Path.Combine(updates, "update-error.previous.log"), "x");
-        FolderPackage.CleanUpdates(_root);
+        Package.CleanUpdates(_root);
         Assert.False(Directory.Exists(Path.Combine(updates, "previous-1")));
         Assert.False(File.Exists(Path.Combine(updates, "MivtzarNaki.next.exe")));
         Assert.True(File.Exists(Path.Combine(updates, "update-error.previous.log")));
@@ -250,11 +251,6 @@ public sealed class RevisionTests : IDisposable
         await DownloadFile.RemoveAsync(other, root, int.MaxValue, default);
         Assert.True(File.Exists(other));
     }
-    [Theory]
-    [InlineData(@"--- C:\Users\Moshe Cohen\Downloads\x", @"--- C:\Users\<user>\Downloads\x")]
-    [InlineData("'c:/users/moshe/a.txt' is locked", "'c:/users/<user>/a.txt' is locked")]
-    [InlineData(@"E:\MivtzarNaki\Data", @"E:\MivtzarNaki\Data")]
-    public void LogHidesTheAccountName(string raw, string expected) => Assert.Equal(expected, ActivityLog.Scrub(raw));
     [Fact]
     public void CleanHelpersKeepsARunningHelper()
     {
@@ -265,7 +261,7 @@ public sealed class RevisionTests : IDisposable
             File.WriteAllText(Path.Combine(helpers, name, "MivtzarNaki.exe"), "x");
         }
         using (File.OpenRead(Path.Combine(helpers, "running", "MivtzarNaki.exe")))
-            PortableAppUpdate.CleanHelpers(helpers);
+            new PortableUpdate(AppIdentity.App).CleanHelpers(helpers);
         Assert.False(Directory.Exists(Path.Combine(helpers, "done")));
         Assert.True(File.Exists(Path.Combine(helpers, "running", "MivtzarNaki.exe")));
     }
@@ -273,72 +269,25 @@ public sealed class RevisionTests : IDisposable
     public async Task AppCheckFallsBackToGitLabWhenGitHubFails()
     {
         var release = new AppRelease("99.0.0", "https://gitlab.com/talmidhon/MivtzarNaki/-/raw/bin-99.0.0/MivtzarNaki.exe", new string('A', 64), "");
-        var http = new HttpClient(new Handler((r, _) => Task.FromResult(r.RequestUri!.ToString() == Distribution.BackupFeed
+        var http = new HttpClient(new Handler((r, _) => Task.FromResult(r.RequestUri!.ToString() == AppIdentity.App.GitLabFeed
             ? new HttpResponseMessage(HttpStatusCode.OK) { RequestMessage = r, Content = new StringContent(JsonSerializer.Serialize(release)) }
             : new HttpResponseMessage(HttpStatusCode.NotFound) { RequestMessage = r })));
         using var session = new UpdateSession(http, _root);
         await session.CheckNetworkAsync(default);
         Assert.Equal(release.DownloadUrl, session.NewApp?.DownloadUrl);
     }
-    [Theory]
-    [InlineData("https://gitlab.com/talmidhon/MivtzarNaki/-/raw/main/MivtzarNaki.exe")]
-    [InlineData("https://gitlab.com/someone/MivtzarNaki/-/raw/bin-99.0.0/MivtzarNaki.exe")]
-    [InlineData("https://github.com/talmidhon/MivtzarNaki/releases/download/v99.0.0/MivtzarNaki.exe")]
-    public void GitLabFeedAcceptsOnlyItsOwnDownloads(string url)
-    {
-        var updates = new AppUpdates(new HttpClient(), new Uri(Distribution.BackupFeed));
-        Assert.Throws<InvalidDataException>(() => updates.Validate(new AppRelease("99.0.0", url, new string('A', 64), "")));
-    }
-    [Fact]
-    public async Task AppFeedRetriesTransientFailureButRejectsInvalidMetadataImmediately()
-    {
-        var calls = 0;
-        using var http = new HttpClient(new Handler((r, _) => Task.FromResult(new HttpResponseMessage(++calls == 1 ? HttpStatusCode.ServiceUnavailable : HttpStatusCode.OK)
-        {
-            RequestMessage = r,
-            Content = new StringContent(JsonSerializer.Serialize(new AppRelease("0.2.0", "https://github.com/talmidhon/test/releases/download/v0.2.0/MivtzarNaki.exe", new string('A', 64), "fixture")))
-        })));
-        var updates = new AppUpdates(http, new Uri("https://raw.githubusercontent.com/talmidhon/test/main/version.json"));
-        Assert.NotNull(await updates.CheckAsync(new(0, 1, 0), default));
-        Assert.Equal(2, calls);
-        calls = 0;
-        using var invalid = new HttpClient(new Handler((r, _) => { calls++; return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK) { RequestMessage = r, Content = new StringContent("{}") }); }));
-        await Assert.ThrowsAsync<InvalidDataException>(() => new AppUpdates(invalid, new Uri("https://raw.githubusercontent.com/talmidhon/test/main/version.json")).CheckAsync(new(0, 1, 0), default));
-        Assert.Equal(1, calls);
-    }
-    [Fact]
-    public void DiagnosticLogIsBounded()
-    {
-        var env = new PortableEnvironment(_root); var log = new ActivityLog(env);
-        for (var n = 0; n < 1200; n++) log.Write(new string('א', 10000), new IOException(new string('x', 3000)));
-        Assert.True(new FileInfo(Path.Combine(env.Data, "diagnostic.log")).Length < 520 * 1024);
-        Assert.True(new FileInfo(Path.Combine(env.Data, "diagnostic.log.previous")).Length < 520 * 1024);
-    }
-    [Fact]
-    public void MissingConnectionIsLoggedWithoutStackTrace()
-    {
-        var env = new PortableEnvironment(_root); var log = new ActivityLog(env);
-        var offline = new HttpRequestException("No such host is known. (gitlab.com:443)",
-            new System.Net.Sockets.SocketException((int)System.Net.Sockets.SocketError.HostNotFound));
-        log.Write("לא ניתן לבדוק", offline);
-        log.Write("שגיאה אחרת", new IOException("boom"));
-        var text = File.ReadAllText(Path.Combine(env.Data, "diagnostic.log"));
-        Assert.Contains("לא ניתן לבדוק — No such host is known. (gitlab.com:443)", text);
-        Assert.DoesNotContain("SocketException", text);
-        Assert.Contains("System.IO.IOException: boom", text);
-    }
     private static async Task MakeApp(string path, string content)
     {
         Directory.CreateDirectory(path);
         var files = new Dictionary<string, string>();
         foreach (var name in new[] { "MivtzarNaki.exe", "MivtzarNaki.dll", "MivtzarNaki.runtimeconfig.json", "runtime.dll" })
-        { var file = Path.Combine(path, name); await File.WriteAllTextAsync(file, content); files[name] = await PayloadStore.HashAsync(file, default); }
+        { var file = Path.Combine(path, name); await File.WriteAllTextAsync(file, content); files[name] = await Hashing.HashAsync(file, default); }
         await File.WriteAllTextAsync(Path.Combine(path, FolderPackage.ManifestName), JsonSerializer.Serialize(new FolderManifest("0.2.0", files)));
     }
     private sealed class Handler(Func<HttpRequestMessage, CancellationToken, Task<HttpResponseMessage>> response) : HttpMessageHandler
     { protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken) => response(request, cancellationToken); }
     private sealed class Verifier : IPayloadVerifier
-    { public async Task<Payload> VerifyAsync(string path, CancellationToken token) => new(path, Version.Parse(await File.ReadAllTextAsync(path, token)), new FileInfo(path).Length, await PayloadStore.HashAsync(path, token)); }
+    { public async Task<Payload> VerifyAsync(string path, CancellationToken token) => new(path, Version.Parse(await File.ReadAllTextAsync(path, token)), new FileInfo(path).Length, await Hashing.HashAsync(path, token)); }
     private sealed class FakeDefender : IDefenderOperations
     {
         public DefenderStatus Status = new(new(1, 2, 3, 3), true, "fixture");

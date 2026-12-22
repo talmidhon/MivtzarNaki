@@ -43,7 +43,7 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
           RELEASE_REPO: ${{ github.repository }}
         run: |
-          if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+$') { throw 'Invalid release tag' }
+          if ($env:RELEASE_TAG -notmatch '^v\d+\.\d+\.\d+(\.[1-9]\d*)?$') { throw 'Invalid release tag' }
           $manifest = Get-Content artifacts/ci-delivery/App/portable.manifest.json -Raw | ConvertFrom-Json
           if ($manifest.Version -ne $env:RELEASE_TAG.Substring(1)) { throw 'Tag/version mismatch' }
           gh release view $env:RELEASE_TAG --repo $env:RELEASE_REPO
@@ -52,6 +52,8 @@ jobs:
           $title = "מבצר נקי $env:RELEASE_TAG"
           $extra = @()
           # 0.x releases are beta: marked pre-release, so they never reach the update feed.
-          if ($env:RELEASE_TAG -like 'v0.*') { $title += ' בטא'; $extra += '--prerelease' }
+          # Four numbers: a trial version, only for those who joined. It must stay pre-release.
+          if ($env:RELEASE_TAG -match '^v\d+\.\d+\.\d+\.\d+$') { $title += ' ניסיון'; $extra += '--prerelease' }
+          elseif ($env:RELEASE_TAG -like 'v0.*') { $title += ' בטא'; $extra += '--prerelease' }
           gh release create $env:RELEASE_TAG artifacts/MivtzarNaki.exe --repo $env:RELEASE_REPO --verify-tag --draft --title $title --notes-file artifacts/notes.md @extra
           if ($LASTEXITCODE -ne 0) { throw 'Draft release failed' }

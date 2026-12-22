@@ -1,4 +1,5 @@
-param([string]$Folder = 'artifacts/MivtzarNaki-delivery')
+﻿# -Package: the self-extracting EXE of the same folder. Without it a quick one is built here.
+param([string]$Folder = 'artifacts/MivtzarNaki-delivery', [string]$Package)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $delivery = [IO.Path]::GetFullPath((Join-Path $repo $Folder))
@@ -6,13 +7,22 @@ if (@(Get-Process MivtzarNaki -ErrorAction SilentlyContinue).Count -ne 0) { thro
 $failureBuild = Join-Path $repo 'artifacts/launch-failure-fixture'
 & dotnet build (Join-Path $repo 'tools/UpdateLaunchFixture/UpdateLaunchFixture.csproj') -c Release -o $failureBuild --nologo
 if ($LASTEXITCODE -ne 0) { throw 'Launch-failure fixture build failed.' }
-$archive = $delivery + '-win-x64.zip'
 $testRoot = Join-Path $repo ('artifacts/updater-fixture-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $testRoot | Out-Null
 $helper = Join-Path $testRoot 'helper'
 Copy-Item -LiteralPath (Join-Path $delivery 'App') -Destination $helper -Recurse
-Add-Type -AssemblyName System.IO.Compression.FileSystem
-Add-Type -AssemblyName System.IO.Compression
+$sevenZip = Join-Path $env:ProgramFiles '7-Zip'
+# The layout of a real download: MivtzarNaki/App inside a self-extracting EXE.
+function New-Package([string]$App, [string]$Output) {
+    $stage = $Output + '.stage'
+    New-Item -ItemType Directory -Path (Join-Path $stage 'MivtzarNaki') | Out-Null
+    Copy-Item -LiteralPath $App -Destination (Join-Path $stage 'MivtzarNaki') -Recurse
+    Push-Location $stage
+    try { & (Join-Path $sevenZip '7z.exe') a -t7z -mx=1 "-sfx$sevenZip\7z.sfx" $Output MivtzarNaki | Out-Null }
+    finally { Pop-Location }
+    if ($LASTEXITCODE -ne 0) { throw 'Test package build failed.' }
+    Remove-Item -LiteralPath $stage -Recurse -Force
+}
 $results = @()
 foreach ($scenario in @('success','rollback','session')) {
     $root = Join-Path $testRoot $scenario
@@ -33,8 +43,9 @@ foreach ($scenario in @('success','rollback','session')) {
     Set-Content -LiteralPath (Join-Path $root 'Data/diagnostic.log') -Value 'log-fixture'
     Set-Content -LiteralPath (Join-Path $root 'OfflinePayloads/preserve.txt') -Value 'payload-fixture'
     Set-Content -LiteralPath (Join-Path $root '.updates/update-error.log') -Value 'old failure'
-    $candidate = Join-Path $root '.updates/MivtzarNaki.next.zip'
-    if ($scenario -eq 'success') { Copy-Item -LiteralPath $archive -Destination $candidate }
+    $candidate = Join-Path $root '.updates/MivtzarNaki.next.exe'
+    if ($scenario -eq 'success' -and $Package) { Copy-Item -LiteralPath (Join-Path $repo $Package) -Destination $candidate }
+    elseif ($scenario -eq 'success') { New-Package (Join-Path $delivery 'App') $candidate }
     else {
         $bad = Join-Path $root 'bad-package'
         New-Item -ItemType Directory -Path $bad | Out-Null
@@ -44,23 +55,17 @@ foreach ($scenario in @('success','rollback','session')) {
         $badManifestPath = Join-Path $bad 'App/portable.manifest.json'
         $badManifest = Get-Content -Encoding UTF8 -LiteralPath $badManifestPath -Raw | ConvertFrom-Json
         $badManifest.Files.'MivtzarNaki.dll' = (Get-FileHash -LiteralPath $badAssembly).Hash
-        if ($scenario -eq 'session') { $badManifest.Version = '0.2.0' }
+        if ($scenario -eq 'session') { $badManifest.Version = '99.0.0' }
         $badManifest | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 -LiteralPath $badManifestPath
-        $badZip = [IO.Compression.ZipFile]::Open($candidate, [IO.Compression.ZipArchiveMode]::Create)
-        try {
-            Get-ChildItem -LiteralPath $bad -Recurse -File | ForEach-Object {
-                $name = $_.FullName.Substring($bad.Length + 1).Replace('\','/')
-                [IO.Compression.ZipFileExtensions]::CreateEntryFromFile($badZip, $_.FullName, $name) | Out-Null
-            }
-        } finally { $badZip.Dispose() }
+        New-Package (Join-Path $bad 'App') $candidate
     }
     $hash = (Get-FileHash -LiteralPath $candidate).Hash
     # Real helper process; fixtures only. No Defender install/repair switches are used.
     $arguments = @('--apply-update', [int]::MaxValue, ('"' + $target + '"'), ('"' + $candidate + '"'), $hash)
     if ($scenario -eq 'session') {
-        $sourceZip = Join-Path $root 'source.zip'
-        Copy-Item -LiteralPath $candidate -Destination $sourceZip
-        $arguments = @('--exercise-update', ('"' + $sourceZip + '"'), $hash)
+        $sourcePackage = Join-Path $root 'source.exe'
+        Copy-Item -LiteralPath $candidate -Destination $sourcePackage
+        $arguments = @('--exercise-update', ('"' + $sourcePackage + '"'), $hash)
         # Regression: Explorer can start the parent with App as its cwd.
         # The external helper must select its own cwd, not inherit this one.
         $process = Start-Process -FilePath $target -ArgumentList $arguments -WorkingDirectory (Join-Path $root 'App') -WindowStyle Hidden -PassThru
@@ -94,7 +99,7 @@ foreach ($scenario in @('success','rollback','session')) {
         }
     }
     $installed = Get-Content -Encoding UTF8 -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-    $expectedVersion = if ($scenario -eq 'session') { '0.2.0' } elseif ($scenario -eq 'success') { (Get-Content -Encoding UTF8 -LiteralPath (Join-Path $delivery 'App/portable.manifest.json') -Raw | ConvertFrom-Json).Version } else { '0.0.9' }
+    $expectedVersion = if ($scenario -eq 'session') { '99.0.0' } elseif ($scenario -eq 'success') { (Get-Content -Encoding UTF8 -LiteralPath (Join-Path $delivery 'App/portable.manifest.json') -Raw | ConvertFrom-Json).Version } else { '0.0.9' }
     if ($installed.Version -ne $expectedVersion) { throw 'Wrong installed manifest version.' }
     foreach ($entry in $installed.Files.PSObject.Properties) {
         if ((Get-FileHash -LiteralPath (Join-Path (Join-Path $root 'App') $entry.Name)).Hash -ne $entry.Value) { throw "Installed file mismatch: $($entry.Name)" }

@@ -54,16 +54,16 @@ public sealed class DefenderSystem(MicrosoftSignatureVerifier verifier) : IDefen
                 changing = running is null;
             }
             catch (InvalidOperationException) { }
-            return new(version, running, version is null ? "לא ניתן לזהות חתימות Defender במחשב." : running == false ? "שירות Defender אינו פועל." : changing ? "שירות Defender מתחיל או נעצר. רענן בעוד רגע." : "", updated, engine);
+            return new(version, running, version is null ? Say("defender.noSignatures") : running == false ? Say("defender.stopped") : changing ? Say("defender.changing") : "", updated, engine);
         }
         catch (Exception ex) when (ex is UnauthorizedAccessException or System.Security.SecurityException or IOException)
-        { return new(null, null, "לא ניתן לקרוא את מצב Defender: " + ex.Message); }
+        { return new(null, null, Say("defender.unreadable", ("error", ex.Message))); }
     }
 
     public async Task InstallAsync(Payload payload, CancellationToken token)
     {
         var status = ReadStatus();
-        if (status.Version is null) throw new InvalidOperationException("לא זוהתה גרסת Defender. יש לפתור את בעיית הזיהוי לפני התקנה.");
+        if (status.Version is null) throw new InvalidOperationException(Say("defender.noVersion"));
         // Never older over newer. Another update may have got there first, also between two packages.
         if (status.Version >= payload.Version) return;
         var work = Path.Combine(Path.GetTempPath(), "MivtzarNaki", Guid.NewGuid().ToString("N"));
@@ -76,12 +76,12 @@ public sealed class DefenderSystem(MicrosoftSignatureVerifier verifier) : IDefen
                 await input.CopyToAsync(output, token);
             await using var lockFile = new FileStream(staged, FileMode.Open, FileAccess.Read, FileShare.Read);
             var validated = await verifier.VerifyAsync(staged, token);
-            if (validated.Sha256 != payload.Sha256 || validated.Version != payload.Version) throw new InvalidDataException("קובץ העדכון השתנה. ההתקנה בוטלה.");
+            if (validated.Sha256 != payload.Sha256 || validated.Version != payload.Version) throw new InvalidDataException(Say("install.changed"));
             // No cancellation/forced termination once the installer is running.
             var info = new ProcessStartInfo(staged) { UseShellExecute = false, CreateNoWindow = true, WorkingDirectory = work };
             info.ArgumentList.Add("-q");
             Process process;
-            try { process = Process.Start(info) ?? throw new IOException("לא ניתן להפעיל את העדכון."); }
+            try { process = Process.Start(info) ?? throw new IOException(Say("install.start")); }
             catch (Win32Exception ex) when (ex.NativeErrorCode is 740 or 5) { throw new ElevationNeededException(); }
             using (process)
             {
@@ -90,7 +90,7 @@ public sealed class DefenderSystem(MicrosoftSignatureVerifier verifier) : IDefen
                 if (process.ExitCode != 0 && !UpdatePolicy.ReachedTarget(ReadStatus().Version, payload.Version))
                 {
                     if (!IsAdministrator() && process.ExitCode is 5 or 740) throw new ElevationNeededException();
-                    throw new InvalidOperationException($"התקנת Defender נכשלה (קוד {process.ExitCode}).");
+                    throw new InvalidOperationException(Say("install.failed", ("code", process.ExitCode)));
                 }
             }
             await VerifyTargetAsync(payload.Version);
@@ -109,21 +109,21 @@ public sealed class DefenderSystem(MicrosoftSignatureVerifier verifier) : IDefen
             if (UpdatePolicy.ReachedTarget(ReadStatus().Version, target)) return;
             await Task.Delay(500);
         }
-        throw new InvalidOperationException("Defender לא התעדכן.");
+        throw new InvalidOperationException(Say("install.notUpdated"));
     }
 
     // One administrator prompt for all the packages.
     public async Task InstallElevatedAsync(IReadOnlyList<Payload> payloads)
     {
         var code = await RunElevatedAsync(["--install-local", .. payloads.SelectMany(p => new[] { p.Path, p.Sha256 })]);
-        if (code != 0) throw new InvalidOperationException($"ההתקנה בהרשאות מנהל לא הושלמה (קוד {code}).");
+        if (code != 0) throw new InvalidOperationException(Say("install.adminFailed", ("code", code)));
         await VerifyTargetAsync(payloads[^1].Version);
     }
 
     public static async Task StartServiceWithConsentAsync()
     {
         var code = await RunElevatedAsync("--start-defender");
-        if (code != 0) throw new InvalidOperationException("Windows חסם את הפעלת Defender.");
+        if (code != 0) throw new InvalidOperationException(Say("defender.blocked"));
     }
 
     public static async Task<int> RunWorkerAsync(string[] args)
@@ -140,7 +140,7 @@ public sealed class DefenderSystem(MicrosoftSignatureVerifier verifier) : IDefen
                 }
                 return 0;
             }
-            if (args is ["--install-local", .. var files] && files.Length is 2 or 4 && PayloadStore.IsHash(files[1]) && PayloadStore.IsHash(files[^1]))
+            if (args is ["--install-local", .. var files] && files.Length is 2 or 4 && Hashing.IsHash(files[1]) && Hashing.IsHash(files[^1]))
             {
                 var verifier = new MicrosoftSignatureVerifier();
                 for (var i = 0; i < files.Length; i += 2)
@@ -160,7 +160,7 @@ public sealed class DefenderSystem(MicrosoftSignatureVerifier verifier) : IDefen
     {
         var info = new ProcessStartInfo(Environment.ProcessPath!) { UseShellExecute = true, Verb = "runas", WindowStyle = ProcessWindowStyle.Hidden };
         foreach (var arg in args) info.ArgumentList.Add(arg);
-        using var process = Process.Start(info) ?? throw new IOException("לא ניתן להפעיל את הפעולה בהרשאות מנהל.");
+        using var process = Process.Start(info) ?? throw new IOException(Say("install.admin"));
         await process.WaitForExitAsync();
         return process.ExitCode;
     }

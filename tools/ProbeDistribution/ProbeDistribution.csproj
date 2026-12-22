@@ -1,4 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup><TargetFramework>net10.0</TargetFramework><OutputType>Exe</OutputType></PropertyGroup>
   <ItemGroup><ProjectReference Include="../../src/MivtzarNaki.Core/MivtzarNaki.Core.csproj" /></ItemGroup>
+  <ItemGroup>
+    <Using Include="Talmidhon.Kit" />
+    <Using Include="Talmidhon.Kit.Texts" Static="true" />
+  </ItemGroup>
 </Project>

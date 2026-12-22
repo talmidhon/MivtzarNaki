@@ -1,0 +1,8 @@
+<Project>
+  <!-- מטמיע בתוכנה את קובצי השפה של הערכה ושל התוכנה (תיקיית lang ליד קובץ הפרויקט). -->
+  <ItemGroup>
+    <EmbeddedResource Include="$(MSBuildThisFileDirectory)lang\*.json" LogicalName="kit.lang.%(Filename).json" />
+    <EmbeddedResource Include="$(MSBuildProjectDirectory)\lang\*.json" LogicalName="app.lang.%(Filename).json"
+                      Condition="'$(MSBuildProjectDirectory)\' != '$(MSBuildThisFileDirectory)'" />
+  </ItemGroup>
+</Project>

@@ -16,14 +16,14 @@ public sealed class MicrosoftSignatureVerifier : IPayloadVerifier
         var signed = await Task.Run(() => VerifyPublisher(path), token);
         using (var pe = new System.Reflection.PortableExecutable.PEReader(guard, System.Reflection.PortableExecutable.PEStreamOptions.LeaveOpen))
             if (pe.PEHeaders.CoffHeader.Machine != System.Reflection.PortableExecutable.Machine.Amd64)
-                throw new InvalidDataException("חבילת העדכון אינה מיועדת למחשב x64.");
+                throw new InvalidDataException(Say("file.notX64"));
         var info = FileVersionInfo.GetVersionInfo(path);
         if (!Version.TryParse(info.ProductVersion?.Split(' ', '+')[0], out var version) || version.Major != 1)
-            throw new InvalidDataException("הקובץ אינו עדכון Defender תקין.");
+            throw new InvalidDataException(Say("file.invalid"));
         // Restrict the signed file to Defender update packages, not any Microsoft executable.
         if (!IsDefenderPackage(info.OriginalFilename, info.FileDescription))
-            throw new InvalidDataException("הקובץ אינו עדכון Defender תקין.");
-        return new(path, version, guard.Length, await PayloadStore.HashAsync(path, token), signed);
+            throw new InvalidDataException(Say("file.invalid"));
+        return new(path, version, guard.Length, await Hashing.HashAsync(path, token), signed);
     }
 
     /// <summary>
@@ -53,15 +53,15 @@ public sealed class MicrosoftSignatureVerifier : IPayloadVerifier
         try
         {
             var result = WinVerifyTrust(new IntPtr(-1), ref action, ref data);
-            if (result != 0) throw new CryptographicException($"אימות החתימה נכשל (0x{result:X8}). הקובץ לא יופעל.");
+            if (result != 0) throw new CryptographicException(Say("file.signature", ("code", $"0x{result:X8}")));
             var provider = WTHelperProvDataFromStateData(data.State);
             var signer = WTHelperGetProvSignerFromChain(provider, 0, false, 0);
             var certPointer = signer == IntPtr.Zero ? IntPtr.Zero : WTHelperGetProvCertFromChain(signer, 0);
-            if (certPointer == IntPtr.Zero) throw new CryptographicException("לא ניתן לזהות את החותם המאומת.");
+            if (certPointer == IntPtr.Zero) throw new CryptographicException(Say("file.signer"));
             var certificate = Marshal.PtrToStructure<ProviderCertificate>(certPointer);
             using var cert = new X509Certificate2(certificate.Context);
             if (!cert.GetNameInfo(X509NameType.SimpleName, false).Equals("Microsoft Corporation", StringComparison.Ordinal))
-                throw new CryptographicException("הקובץ אינו חתום על ידי Microsoft Corporation.");
+                throw new CryptographicException(Say("file.notMicrosoft"));
             // CRYPT_PROVIDER_SGNR.sftVerifyAsOf follows the size field: the countersignature time.
             var time = Marshal.ReadInt64(signer, 4);
             return time > 0 ? DateTime.FromFileTime(time) : null;

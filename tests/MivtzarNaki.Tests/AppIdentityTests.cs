@@ -13,7 +13,6 @@ public sealed class AppIdentityTests
         var product = typeof(UpdateSession).Assembly
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion.Split('+')[0];
         Assert.Equal(product, AppIdentity.DisplayVersion);
-        Assert.Equal(Version.Parse(product), UpdateSession.AppVersion);
-        Assert.Equal(3, AppIdentity.DisplayVersion.Split('.').Length);
+        Assert.Equal(Versions.Normalize(Version.Parse(product)), UpdateSession.AppVersion);
     }
 }

@@ -10,7 +10,7 @@ public partial class App : Application
         InitializeComponent();
         UnhandledException += (_, args) =>
         {
-            try { var environment = new MivtzarNaki.Core.PortableEnvironment(); new MivtzarNaki.Core.ActivityLog(environment).Write("שגיאת ממשק: " + args.Exception.ToString()); }
+            try { var environment = new MivtzarNaki.Core.PortableEnvironment(); var Log = new LogFile(Path.Combine(environment.Data, "diagnostic.log"), MivtzarNaki.Core.AppIdentity.App, environment.Root); Log.Write("שגיאת ממשק", args.Exception); }
             catch { /* Do not mask the original unhandled exception. */ }
         };
     }

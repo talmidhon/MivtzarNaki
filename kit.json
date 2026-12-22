@@ -1,0 +1,15 @@
+{
+  "name": "MivtzarNaki",
+  "repository": "talmidhon/MivtzarNaki",
+  "file": "MivtzarNaki.exe",
+  "type": "portable",
+  "target": "src/MivtzarNaki.Core/Kit",
+  "ui": "src/MivtzarNaki.App/Kit",
+  "hebrewInCode": 6,
+  "replace": [
+    "tools/PublishFeed.ps1",
+    "tools/PublishBackup.ps1",
+    ".github/workflows/publish-version.yml",
+    ".github/workflows/mirror-gitlab.yml"
+  ]
+}

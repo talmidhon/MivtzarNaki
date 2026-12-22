@@ -1,4 +1,5 @@
-﻿param([string]$Output = 'artifacts/MivtzarNaki-delivery')
+﻿# -Version and -Configuration are for update tests; a release is built without them.
+param([string]$Output = 'artifacts/MivtzarNaki-delivery', [string]$Version, [ValidateSet('Release','Debug')][string]$Configuration = 'Release')
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $delivery = [IO.Path]::GetFullPath((Join-Path $repo $Output))
@@ -6,7 +7,8 @@ $artifactsRoot = [IO.Path]::GetFullPath((Join-Path $repo 'artifacts')) + [IO.Pat
 if (-not $delivery.StartsWith($artifactsRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Output must be inside repository artifacts.' }
 if (Test-Path -LiteralPath $delivery) { throw "Output already exists; choose a fresh Output: $delivery" }
 $app = Join-Path $delivery 'App'
-& dotnet publish (Join-Path $repo 'src/MivtzarNaki.App/MivtzarNaki.App.csproj') -c Release -o $app --nologo
+$extra = @(); if ($Version) { $extra += "-p:Version=$Version" }
+& dotnet publish (Join-Path $repo 'src/MivtzarNaki.App/MivtzarNaki.App.csproj') -c $Configuration -o $app --nologo @extra
 if ($LASTEXITCODE -ne 0) { throw 'Publish failed.' }
 # Windows App SDK ships a folder per language; the interface is Hebrew.
 Get-ChildItem -LiteralPath $app -Directory | Where-Object { $_.Name -notin 'en-us','he-IL' -and -not (Get-ChildItem -LiteralPath $_.FullName -Recurse -File | Where-Object Extension -ne '.mui') } | Remove-Item -Recurse -Force
@@ -26,9 +28,9 @@ Get-ChildItem -LiteralPath $app -Recurse -File | Sort-Object FullName | ForEach-
     $name = $_.FullName.Substring($app.Length + 1).Replace('\','/')
     $files[$name] = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash
 }
-$version = (Get-Item -LiteralPath (Join-Path $app 'MivtzarNaki.exe')).VersionInfo.ProductVersion.Split('+')[0]
-if ($version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid application version.' }
-$manifest = [ordered]@{ Version = $version; Files = $files }
+$built = (Get-Item -LiteralPath (Join-Path $app 'MivtzarNaki.exe')).VersionInfo.ProductVersion.Split('+')[0]
+if ($built -notmatch '^\d+\.\d+\.\d+(\.[1-9]\d*)?$') { throw 'Invalid application version.' }
+$manifest = [ordered]@{ Version = $built; Files = $files }
 $manifest | ConvertTo-Json -Depth 4 | Set-Content -Encoding utf8 -LiteralPath (Join-Path $app 'portable.manifest.json')
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 Add-Type -AssemblyName System.IO.Compression

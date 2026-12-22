@@ -1,4 +1,4 @@
-﻿# Builds a self-extracting EXE from a packaged delivery folder. It only extracts; nothing is installed.
+# Builds a self-extracting EXE from a packaged delivery folder. It only extracts; nothing is installed.
 param([Parameter(Mandatory=$true)][string]$Folder, [string]$Output = 'artifacts/MivtzarNaki-Portable.exe')
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -24,8 +24,9 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Self-extractor build failed.' }
     # Wrap it, so that a double click extracts next to the file without asking where.
     $version = (Get-Content -LiteralPath (Join-Path $app 'portable.manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json).Version
+    if (([version]$version).Revision -lt 0) { $version += '.0' }
     $info = Join-Path $stage 'version.cs'
-    Set-Content -LiteralPath $info -Value "[assembly: System.Reflection.AssemblyVersion(`"$version.0`")]`n[assembly: System.Reflection.AssemblyFileVersion(`"$version.0`")]"
+    Set-Content -LiteralPath $info -Value "[assembly: System.Reflection.AssemblyVersion(`"$version`")]`n[assembly: System.Reflection.AssemblyFileVersion(`"$version`")]"
     $csc = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
     & $csc /nologo /target:winexe /codepage:65001 /optimize "/win32icon:$(Join-Path $repo 'assets/icon/mivtzar-naki-1-shield-check.ico')" "/out:$target" "/resource:$(Join-Path $stage 'payload.exe'),payload" /reference:System.Windows.Forms.dll (Join-Path $PSScriptRoot 'Launcher/Extractor.cs') $info
     if ($LASTEXITCODE -ne 0) { throw 'Extractor build failed.' }

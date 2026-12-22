@@ -1,51 +1,49 @@
-﻿param([Parameter(Mandatory=$true)][string]$Tag,[string]$Repository='talmidhon/MivtzarNaki')
-$ErrorActionPreference='Stop'
-if($Repository -ne 'talmidhon/MivtzarNaki' -or $Tag -notmatch '^v\d+\.\d+\.\d+$') { throw 'Unexpected repository/tag' }
-$release=gh api "repos/$Repository/releases/tags/$Tag" | ConvertFrom-Json
-if($LASTEXITCODE -ne 0 -or $release.draft -or $release.prerelease) { throw 'Only published stable releases may update the feed' }
-$latest=gh api "repos/$Repository/releases/latest" | ConvertFrom-Json
-if($LASTEXITCODE -ne 0 -or $latest.tag_name -ne $Tag) { throw 'Feed must point to latest stable release' }
-$asset=@($release.assets | Where-Object name -EQ 'MivtzarNaki.exe')
-if($asset.Count -ne 1) { throw 'Missing release EXE' }
-$temp=Join-Path ([IO.Path]::GetTempPath()) ('mivtzar-feed-'+[Guid]::NewGuid().ToString('N'))
+#requires -Version 7
+# אחרי פרסום גרסה: מוריד את הקובץ שפורסם, מאמת אותו ומעדכן את version.json, או את version.beta.json לגרסת ניסיון.
+param([Parameter(Mandatory)][string]$Tag)
+$ErrorActionPreference = 'Stop'
+Import-Module (Join-Path $PSScriptRoot 'KitFeed.psm1') -Force
+$root = Split-Path $PSScriptRoot -Parent
+$kit = Read-KitConfig $root
+$name = Get-FeedName $Tag
+if (-not $name) { throw 'תג לא תקין' }
+$trial = $name -eq 'version.beta.json'
+$version = $Tag.Substring(1)
+
+$token = if ($env:GH_TOKEN) { $env:GH_TOKEN } else { gh auth token }
+# לא דרך gh: פלט שלו עובר בקידוד של המסוף ועלול לקלקל עברית
+$headers = @{ Authorization = "Bearer $token"; 'User-Agent' = 'talmidhon-kit' }
+$release = Invoke-RestMethod "https://api.github.com/repos/$($kit.repository)/releases/tags/$Tag" -Headers $headers
+if ($release.draft) { throw 'הגרסה עוד טיוטה' }
+# גרסת ניסיון שמסומנת כרשמית תהפוך להורדה הראשית, וגרסה רשמית שמסומנת כניסיון עוד לא מיועדת לכולם
+if ($trial -and -not $release.prerelease) { throw 'גרסת ניסיון חייבת להיות מסומנת ב-GitHub כ-pre-release' }
+if (-not $trial -and $release.prerelease) { Write-Output '::warning::pre-release: version.json לא עודכן'; exit 0 }
+if (-not $trial -and (Invoke-RestMethod "https://api.github.com/repos/$($kit.repository)/releases/latest" -Headers $headers).tag_name -ne $Tag) { throw 'הגרסה אינה האחרונה שפורסמה' }
+$asset = @($release.assets | Where-Object name -EQ $kit.file)
+if ($asset.Count -ne 1) { throw "חסר $($kit.file) בגרסה" }
+
+$temp = Join-Path ([IO.Path]::GetTempPath()) ('kit-feed-' + [Guid]::NewGuid().ToString('N'))
 New-Item -ItemType Directory -Path $temp | Out-Null
 try {
- gh release download $Tag --repo $Repository --dir $temp --pattern 'MivtzarNaki.exe'
- if($LASTEXITCODE -ne 0) { throw 'Release asset download failed' }
- $exe=Join-Path $temp 'MivtzarNaki.exe'
- $hash=(Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
- # GitHub records the digest of each uploaded asset.
- if($asset[0].digest -and $asset[0].digest -ne "sha256:$hash") { throw 'Checksum mismatch' }
- $run=Start-Process -FilePath $exe -ArgumentList "-o$temp/x",'-y' -PassThru -Wait
- if($run.ExitCode -ne 0) { throw 'Extraction failed' }
- $manifestPath=Join-Path $temp 'x/MivtzarNaki/App/portable.manifest.json'
- if(-not (Test-Path -LiteralPath $manifestPath)) { throw 'Missing folder manifest' }
- $manifest=Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
- if($manifest.Version -ne $Tag.Substring(1)) { throw 'Release/manifest version mismatch' }
- $oldPath=Join-Path (Split-Path $PSScriptRoot -Parent) 'version.json'
- if(Test-Path -LiteralPath $oldPath) {
-  $old=Get-Content -LiteralPath $oldPath -Raw -Encoding UTF8 | ConvertFrom-Json
-  if([version]$old.latest_version -gt [version]$manifest.Version) { throw 'Metadata downgrade rejected' }
- }
- # What is new comes from the release body (the section after the "what's new" heading), read as raw UTF-8 bytes:
- # a pipe would decode Hebrew with the console code page. The heading is matched by escapes, so this file stays ASCII.
- $bodyFile=Join-Path $temp 'body.md'
- Start-Process -FilePath gh -ArgumentList 'release','view',$Tag,'--repo',$Repository,'--json','body','--jq','.body' -RedirectStandardOutput $bodyFile -Wait -NoNewWindow
- $body=if(Test-Path -LiteralPath $bodyFile) { [IO.File]::ReadAllText($bodyFile,(New-Object Text.UTF8Encoding($false))) } else { '' }
- $found=[regex]::Match($body,'(?ms)^##\s*מה\s+חדש[ \t]*\r?\n(.*?)(?=^##\s|^</div>|\z)')
- $notes=''
- if($found.Success) { $notes=(($found.Groups[1].Value -split '\r?\n' | ForEach-Object { ($_.Trim() -replace '^[-*]\s*','') } | Where-Object { $_ }) -join "`n") }
- if(-not $notes) { Write-Warning "Release $Tag has no what's-new section" }
- # Earlier releases stay, so someone who skipped versions sees all of them; the newest 20 are kept.
- $history=@()
- if($old -and $old.history) { $history=@($old.history | Where-Object { $_.version -ne $manifest.Version }) }
- if($notes) { $history=@([pscustomobject]@{version=$manifest.Version;text=$notes}) + $history }
- $history=@($history | Select-Object -First 20)
- $feed=[ordered]@{latest_version=$manifest.Version;download_url=$asset[0].browser_download_url;sha256=$hash;message='';title='';whats_new=$notes;button_text='';button_url='';is_critical=$false;rules=@();history=$history}
- # HTTP JSON must not carry a UTF-8 BOM: the baseline byte parser rejects it.
- [IO.File]::WriteAllText($oldPath, ($feed | ConvertTo-Json -Depth 5) + "`n", (New-Object Text.UTF8Encoding($false)))
- Write-Output "Verified published release $Tag, SHA256=$hash"
-} finally {
- # Known, freshly created temporary directory; no repository or user data is removed.
- if([IO.Path]::GetFullPath($temp).StartsWith([IO.Path]::GetFullPath([IO.Path]::GetTempPath()),[StringComparison]::OrdinalIgnoreCase)) { Remove-Item -LiteralPath $temp -Recurse -Force }
-}
+  gh release download $Tag --repo $kit.repository --dir $temp --pattern $kit.file
+  if ($LASTEXITCODE -ne 0) { throw 'ההורדה נכשלה' }
+  $exe = Join-Path $temp $kit.file
+  $hash = (Get-FileHash -LiteralPath $exe -Algorithm SHA256).Hash
+  if ($asset[0].digest -and $asset[0].digest -ne "sha256:$hash") { throw 'הקובץ שירד אינו הקובץ שפורסם' }
+  if ($kit.type -eq 'portable') {
+    $run = Start-Process -FilePath $exe -ArgumentList "-o$temp/x", '-y' -PassThru -Wait
+    if ($run.ExitCode -ne 0) { throw 'פתיחת החבילה נכשלה' }
+    $inside = (Read-Json (Join-Path $temp "x/$($kit.name)/App/portable.manifest.json")).Version
+  } elseif ($kit.type -eq 'extension') {
+    Expand-Archive -LiteralPath $exe -DestinationPath "$temp/x"
+    $inside = (Read-Json (Join-Path $temp 'x/manifest.json')).version
+  } else {
+    $v = (Get-Item -LiteralPath $exe).VersionInfo.FileVersionRaw
+    $inside = "$($v.Major).$($v.Minor).$($v.Build)" + $($trial ? ".$($v.Revision)" : '')
+  }
+  if ($inside -ne $version) { throw "הגרסה בקובץ ($inside) שונה מהתג ($version)" }
+
+  $path = Join-Path $root $name
+  Save-Feed (New-Feed (Read-Json $path) $version $asset[0].browser_download_url $hash $release.body) $path
+  Write-Output "${name}: $version $hash"
+} finally { Remove-Item -LiteralPath $temp -Recurse -Force }

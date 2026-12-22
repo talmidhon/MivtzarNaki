@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using System.Net.Http.Headers;
 using System.Security.Cryptography;
 using MivtzarNaki.Core;
@@ -53,7 +53,7 @@ public sealed class BehaviorTests : IDisposable
         var candidate = Path.Combine(directory, "MivtzarNaki.next.exe");
         await File.WriteAllTextAsync(target, "current fixture");
         await File.WriteAllTextAsync(candidate, "corrupt fixture");
-        var code = await PortableAppUpdate.ApplyAsync(["--apply-update", int.MaxValue.ToString(), target, candidate, new string('A', 64)]);
+        var code = await new PortableUpdate(AppIdentity.App).ApplyAsync(["--apply-update", int.MaxValue.ToString(), target, candidate, new string('A', 64)]);
         Assert.Equal(1, code);
         Assert.Equal("current fixture", await File.ReadAllTextAsync(target));
         Assert.False(File.Exists(target + ".previous"));
@@ -217,15 +217,6 @@ public sealed class BehaviorTests : IDisposable
     }
 
     [Fact]
-    public void OnlyAPageIsTakenForAPage()
-    {
-        Assert.False(MetadataRetry.LooksLikeWebPage("MZ\x90\0"u8));
-        Assert.False(MetadataRetry.LooksLikeWebPage(ReadOnlySpan<byte>.Empty));
-        Assert.True(MetadataRetry.LooksLikeWebPage("<html>"u8));
-        Assert.True(MetadataRetry.LooksLikeWebPage("\n\t <?xml"u8));
-    }
-
-    [Fact]
     public async Task ChangedValidatorIsRejected()
     {
         using var http = new HttpClient(new Handler(r => { var response = Response(r, new byte[100]); response.Headers.ETag = new("\"two\""); return response; }));
@@ -258,17 +249,6 @@ public sealed class BehaviorTests : IDisposable
         await Assert.ThrowsAsync<CryptographicException>(() => new MicrosoftSignatureVerifier().VerifyAsync(file, default));
     }
 
-    [Fact]
-    public async Task SelfUpdateRejectsDifferentRepositoryAndBadHash()
-    {
-        using var http = new HttpClient(new Handler(r => new(HttpStatusCode.OK) { RequestMessage = r, Content = new ByteArrayContent([1, 2, 3]) }));
-        var updates = new AppUpdates(http, new("https://raw.githubusercontent.com/talmidhon/new-app/main/version.json"));
-        var release = new AppRelease("1.0.0", "https://github.com/talmidhon/new-app/releases/download/v1.0.0/MivtzarNaki.exe", new string('A', 64), "test");
-        Assert.Throws<InvalidDataException>(() => updates.Validate(release with { DownloadUrl = release.DownloadUrl.Replace("new-app", "other-app") }));
-        await Assert.ThrowsAsync<InvalidDataException>(() => updates.StageAsync(release, _root, Progress, default));
-        Assert.False(File.Exists(Path.Combine(_root, "MivtzarNaki.next.exe")));
-    }
-
     private static HttpResponseMessage Response(HttpRequestMessage request, byte[] bytes)
     {
         var range = request.Headers.Range!.Ranges.Single();
@@ -289,7 +269,7 @@ public sealed class BehaviorTests : IDisposable
         public async Task<Payload> VerifyAsync(string path, CancellationToken cancellationToken)
         {
             if (!Version.TryParse(await File.ReadAllTextAsync(path, cancellationToken), out var version)) throw new InvalidDataException();
-            return new(path, version, new FileInfo(path).Length, await PayloadStore.HashAsync(path, cancellationToken));
+            return new(path, version, new FileInfo(path).Length, await Hashing.HashAsync(path, cancellationToken));
         }
     }
 }
