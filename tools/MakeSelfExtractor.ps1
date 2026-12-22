@@ -1,4 +1,4 @@
-# Builds a self-extracting EXE from a packaged delivery folder. It only extracts; nothing is installed.
+﻿# Builds a self-extracting EXE from a packaged delivery folder. It only extracts; nothing is installed.
 param([Parameter(Mandatory=$true)][string]$Folder, [string]$Output = 'artifacts/MivtzarNaki-Portable.exe')
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
