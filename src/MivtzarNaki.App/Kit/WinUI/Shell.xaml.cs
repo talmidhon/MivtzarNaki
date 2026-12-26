@@ -47,6 +47,9 @@ public sealed partial class Shell : UserControl
         set { SubtitleText.Text = value; SubtitleText.Visibility = value.Length == 0 ? Visibility.Collapsed : Visibility.Visible; }
     }
 
+    /// <summary>הצורה הרחבה: המסך יושב בתוך תפריט צד, ומה שבשלוש הנקודות עובר למסך ההגדרות. נקבע פעם אחת, לפני Attach.</summary>
+    public bool Wide { get; set; }
+
     public string Version { get => VersionText.Text; set => VersionText.Text = value; }
     public bool CanRefresh { get => RefreshItem.IsEnabled; set => RefreshItem.IsEnabled = value; }
 
@@ -61,17 +64,22 @@ public sealed partial class Shell : UserControl
     public bool Asking { get; set; }
 
     /// <summary>נקרא פעם אחת, אחרי InitializeComponent. הגדלים לפני ההגדלה של Windows.</summary>
-    public void Attach(Window window, IShellHost host, string version, int width = 945, int height = 540, int minWidth = 700, int minHeight = 500)
+    public void Attach(Window window, IShellHost host, string version, int width = 0, int height = 0, int minWidth = 0, int minHeight = 0)
     {
+        static int Or(int asked, int design) => asked > 0 ? asked : design;
+        (width, height) = (Or(width, Wide ? Design.WideWidth : Design.Width), Or(height, Wide ? Design.WideHeight : Design.Height));
+        (minWidth, minHeight) = (Or(minWidth, Wide ? Design.WideMinWidth : Design.MinWidth), Or(minHeight, Wide ? Design.WideMinHeight : Design.MinHeight));
         (_window, _host) = (window, host);
         (Title, Subtitle, Version, window.Title) = (Say("app.name"), Say("app.about"), version, Say("app.name"));
         var icon = Path.Combine(AppContext.BaseDirectory, "app.ico");
         if (File.Exists(icon)) window.AppWindow.SetIcon(icon);
-        RTLHelper.Apply(window, Root);
-        window.AppWindow.Resize(new(width, height));
+        RTLHelper.Apply(window, Wide ? (FrameworkElement)window.Content : Root);
+        if (Wide) UseWide();
+        if (Wide) OpenWide(width, height);
+        else window.AppWindow.Resize(new(width, height));
         var command = Environment.GetCommandLineArgs();
-        if (command.Contains("--theme=dark")) RequestedTheme = ElementTheme.Dark;
-        if (command.Contains("--theme=light")) RequestedTheme = ElementTheme.Light;
+        if (command.Contains("--theme=dark")) ((FrameworkElement)(Wide ? window.Content : this)).RequestedTheme = ElementTheme.Dark;
+        if (command.Contains("--theme=light")) ((FrameworkElement)(Wide ? window.Content : this)).RequestedTheme = ElementTheme.Light;
         // השורה התחתונה נשארת בתחתית החלון
         Viewport.SizeChanged += (_, args) => Root.MinHeight = args.NewSize.Height;
         host.Log.Detailed = DebugMode.IsOn(host.Choices.DebugUntil, DateTimeOffset.Now);
@@ -83,7 +91,7 @@ public sealed partial class Shell : UserControl
             var area = DisplayArea.GetFromWindowId(window.AppWindow.Id, DisplayAreaFallback.Primary).WorkArea;
             int Wide(int size) => Math.Min((int)(size * scale), area.Width - 24);
             int High(int size) => Math.Min((int)(size * scale), area.Height - 24);
-            window.AppWindow.Resize(new(Wide(width), High(height)));
+            if (!this.Wide) window.AppWindow.Resize(new(Wide(width), High(height)));
             if (window.AppWindow.Presenter is OverlappedPresenter presenter)
                 (presenter.PreferredMinimumWidth, presenter.PreferredMinimumHeight) = (Wide(minWidth), High(minHeight));
             FocusView();
@@ -154,9 +162,10 @@ public sealed partial class Shell : UserControl
     private void Debug_Click(object sender, RoutedEventArgs args) =>
         Save(_host.Choices with { DebugUntil = DebugToggle.IsChecked ? DebugMode.Until(DateTimeOffset.Now) : null });
 
-    private async void Beta_Click(object sender, RoutedEventArgs args)
+    private async void Beta_Click(object sender, RoutedEventArgs args) => await ChooseBetaAsync(BetaToggle.IsChecked);
+
+    private async Task ChooseBetaAsync(bool join)
     {
-        var join = BetaToggle.IsChecked;
         if (join && !await ConfirmAsync(Say("kit.beta"), Say("kit.beta.text"), Say("kit.beta.join"))) return;
         if (Save(_host.Choices with { Beta = join })) await CheckUpdateAsync();
     }

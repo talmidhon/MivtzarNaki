@@ -34,7 +34,7 @@
             <Grid Grid.Column="1" MinWidth="96" VerticalAlignment="Center">
               <FontIcon x:Name="UsbIcon" FontSize="20" HorizontalAlignment="Center"/>
               <ProgressRing x:Name="UsbRing" Style="{StaticResource RowRingStyle}"/>
-              <Button x:Name="RetryButton" AutomationProperties.Name="{kit:Word Key=usb.retry}" Click="Retry_Click" Visibility="Collapsed" Style="{StaticResource IconButtonStyle}" AccessKey="R" ToolTipService.ToolTip="{kit:Word Key=usb.retry}"><FontIcon Glyph="&#xE72C;" FontSize="16"/></Button>
+              <Button x:Name="RetryButton" AutomationProperties.Name="{kit:Word Key=usb.retry}" Click="Retry_Click" Visibility="Collapsed" Style="{StaticResource QuietIconButtonStyle}" AccessKey="R" ToolTipService.ToolTip="{kit:Word Key=usb.retry}"><FontIcon Glyph="&#xE72C;" FontSize="16"/></Button>
               <Button x:Name="DownloadButton" AutomationProperties.Name="{kit:Word Key=usb.download}" Click="Download_Click" Visibility="Collapsed" Style="{StaticResource IconButtonStyle}" AccessKey="D" ToolTipService.ToolTip="{kit:Word Key=usb.download}"><FontIcon Glyph="&#xE896;" FontSize="16"/></Button>
             </Grid>
           </Grid>

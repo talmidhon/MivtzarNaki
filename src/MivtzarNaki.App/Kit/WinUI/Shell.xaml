@@ -14,11 +14,11 @@
         <ToggleMenuFlyoutItem x:Name="BetaToggle" Text="{kit:Word Key=kit.beta}" Click="Beta_Click"/>
         <ToggleMenuFlyoutItem x:Name="DebugToggle" Text="{kit:Word Key=kit.debug}" Click="Debug_Click"/>
         <MenuFlyoutSeparator/>
-        <MenuFlyoutItem Text="{kit:Word Key=kit.report}" Click="Report_Click"/>
+        <MenuFlyoutItem x:Name="ReportItem" Text="{kit:Word Key=kit.report}" Click="Report_Click"/>
       </MenuFlyout>
     </ScrollViewer.ContextFlyout>
     <Grid x:Name="Root" FlowDirection="RightToLeft" Padding="24" RowSpacing="16">
-      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
+      <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="Auto"/><RowDefinition x:Name="BodyRow" Height="*"/><RowDefinition x:Name="EndRow" Height="Auto"/></Grid.RowDefinitions>
       <Grid>
         <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
         <ContentPresenter x:Name="HeaderStartHost"/>
@@ -27,6 +27,7 @@
           <TextBlock x:Name="SubtitleText" Style="{StaticResource BodyTextBlockStyle}" Foreground="{ThemeResource TextFillColorSecondaryBrush}"/>
         </StackPanel>
         <Button x:Name="MenuButton" Grid.Column="2" Style="{StaticResource QuietIconButtonStyle}" Click="Menu_Click" AutomationProperties.Name="{kit:Word Key=kit.menu}" VerticalAlignment="Top" AccessKey="M"><FontIcon Glyph="&#xE712;" FontSize="16"/></Button>
+        <ContentPresenter x:Name="HeaderEndHost" Grid.Column="2" VerticalAlignment="Center"/>
       </Grid>
       <StackPanel Grid.Row="1" Spacing="8">
         <InfoBar x:Name="UpdateBar" IsOpen="False" IsClosable="True" Severity="Informational">
@@ -44,7 +45,52 @@
         <InfoBar x:Name="ProblemBar" IsOpen="False" IsClosable="True" Severity="Error"/>
       </StackPanel>
       <ContentPresenter x:Name="BodyHost" Grid.Row="2" HorizontalContentAlignment="Stretch" VerticalContentAlignment="Stretch"/>
-      <StackPanel Grid.Row="3" Spacing="6">
+      <Grid x:Name="EndPart" Grid.Row="3">
+        <Grid.RowDefinitions><RowDefinition Height="Auto"/><RowDefinition Height="*"/></Grid.RowDefinitions>
+        <!-- רק בצורה הרחבה, במסך ההגדרות: מה שבצורה הצרה נמצא בשלוש הנקודות -->
+        <StackPanel x:Name="SoftwarePart" Spacing="8" Visibility="Collapsed">
+          <TextBlock Text="{kit:Word Key=kit.software}" Style="{StaticResource RowTitleStyle}"/>
+          <Border Style="{StaticResource CardStyle}">
+            <StackPanel Spacing="8">
+              <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock Text="{kit:Word Key=kit.update.auto}"/>
+                  <TextBlock Text="{kit:Word Key=kit.update.auto.about}" Style="{StaticResource SecondaryCaptionStyle}" TextWrapping="Wrap"/>
+                </StackPanel>
+                <ToggleSwitch x:Name="AutoSwitch" Grid.Column="1" Style="{StaticResource RowToggleStyle}" VerticalAlignment="Center" AutomationProperties.Name="{kit:Word Key=kit.update.auto}"/>
+              </Grid>
+              <MenuFlyoutSeparator/>
+              <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock Text="{kit:Word Key=kit.beta}"/>
+                  <TextBlock Text="{kit:Word Key=kit.beta.about}" Style="{StaticResource SecondaryCaptionStyle}" TextWrapping="Wrap"/>
+                </StackPanel>
+                <ToggleSwitch x:Name="BetaSwitch" Grid.Column="1" Style="{StaticResource RowToggleStyle}" VerticalAlignment="Center" AutomationProperties.Name="{kit:Word Key=kit.beta}"/>
+              </Grid>
+              <MenuFlyoutSeparator/>
+              <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock Text="{kit:Word Key=kit.debug}"/>
+                  <TextBlock Text="{kit:Word Key=kit.debug.about}" Style="{StaticResource SecondaryCaptionStyle}" TextWrapping="Wrap"/>
+                </StackPanel>
+                <ToggleSwitch x:Name="DebugSwitch" Grid.Column="1" Style="{StaticResource RowToggleStyle}" VerticalAlignment="Center" AutomationProperties.Name="{kit:Word Key=kit.debug}"/>
+              </Grid>
+              <MenuFlyoutSeparator/>
+              <Grid ColumnSpacing="16">
+                <Grid.ColumnDefinitions><ColumnDefinition Width="*"/><ColumnDefinition Width="Auto"/></Grid.ColumnDefinitions>
+                <StackPanel VerticalAlignment="Center">
+                  <TextBlock Text="{kit:Word Key=kit.report}"/>
+                  <TextBlock Text="{kit:Word Key=kit.report.about}" Style="{StaticResource SecondaryCaptionStyle}" TextWrapping="Wrap"/>
+                </StackPanel>
+                <Button x:Name="ReportButton" Grid.Column="1" Content="{kit:Word Key=kit.report.make}" VerticalAlignment="Center"/>
+              </Grid>
+            </StackPanel>
+          </Border>
+        </StackPanel>
+      <StackPanel Grid.Row="1" Spacing="6" VerticalAlignment="Bottom">
         <ContentPresenter x:Name="FooterTopHost" HorizontalAlignment="Center" Visibility="Collapsed"/>
         <StackPanel Orientation="Horizontal" HorizontalAlignment="Center" Spacing="8" Margin="0,12,0,0">
           <TextBlock x:Name="VersionText" Style="{StaticResource SecondaryCaptionStyle}" VerticalAlignment="Center"/>
@@ -102,6 +148,7 @@
           </Button>
         </StackPanel>
       </StackPanel>
+      </Grid>
     </Grid>
   </ScrollViewer>
 </UserControl>

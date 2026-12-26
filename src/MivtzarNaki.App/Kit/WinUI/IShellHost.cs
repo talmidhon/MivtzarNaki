@@ -17,6 +17,9 @@ public interface IShellHost
     /// <summary>שומר. false כשהשמירה נכשלה, ואז הבחירה לא חלה.</summary>
     bool Save(MenuChoices choices);
 
+    /// <summary>רק בצורה הרחבה: המשתמש הקטין את החלון, ולכן גם בפעם הבאה הוא לא ייפתח מוגדל.</summary>
+    bool Windowed { get => false; set { } }
+
     /// <summary>פעולה באמצע, ולכן לא מעדכנים עכשיו.</summary>
     bool Busy { get; }
 

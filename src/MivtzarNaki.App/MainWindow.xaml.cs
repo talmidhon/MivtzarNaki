@@ -230,6 +230,13 @@ public sealed partial class MainWindow : Window, IShellHost
         RetryButton.Visibility = Visibility.Collapsed;
         InstallButton.Visibility = Show(view.Computer.Action && !ComputerRing.IsActive);
         DownloadButton.Visibility = Show(view.Usb.Action && !UsbRing.IsActive);
+        // The pressed button itself turns while checking, instead of a ring.
+        if (_retrying && _checking)
+        {
+            UsbRing.IsActive = false;
+            UsbRing.Visibility = UsbIcon.Visibility = DownloadButton.Visibility = Visibility.Collapsed;
+            RetryButton.Visibility = Visibility.Visible;
+        }
     }
     private void Render()
     {
@@ -311,7 +318,16 @@ public sealed partial class MainWindow : Window, IShellHost
         UsbCaption.Text = Say("server.offline");
     }
     private void ShowProblem(string message) { StatusText.Text = message; StatusText.Foreground = Brush(StatusTone.Error); }
-    private async void Retry_Click(object sender, RoutedEventArgs args) => await ((IShellHost)this).RefreshAsync();
+    private bool _retrying;
+    private async void Retry_Click(object sender, RoutedEventArgs args)
+    {
+        if (_retrying) return;
+        _retrying = true;
+        var stop = Motion.Spin((FrameworkElement)RetryButton.Content);
+        // At least one full turn, so a quick answer is still noticed.
+        try { await Task.WhenAll(((IShellHost)this).RefreshAsync(), Task.Delay(900)); }
+        finally { _retrying = false; stop(); }
+    }
     private async void Download_Click(object sender, RoutedEventArgs args) => await RunAsync(async token =>
     {
         await _session.PrepareAsync(CreateProgress(), token);
